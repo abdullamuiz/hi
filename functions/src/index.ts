@@ -16,6 +16,7 @@ import { accountPlan } from './account.js';
 import { sendInvitePushes } from './invites.js';
 import { mediaPatch, mediaPushBody } from './media.js';
 import { alertPayload, alertTargets, emailApprovalOk, Refused, signOutOthersPlan, tokensOfDevice, type DeviceDoc, type TokenDoc } from './devices.js';
+import { dayBounds, nudgeTarget, plansToday, reminderPush, reminderRecipients, rollReminder, summaryDue, summaryPush, taskEvent, tasksDue } from './planner.js';
 import { dayKeyIn, due, expiryMs, isMuted, isQuiet, scheduledToMessage, summaryText, urgentDecision, type Held } from './delivery.js';
 
 initializeApp();
@@ -257,7 +258,128 @@ export const minuteJob = onSchedule({ schedule: 'every 1 minutes', timeoutSecond
     }
     await Promise.all(docs.map((d) => d.ref.delete()));
   }
-  if (ready.length || held.size) logger.info('minute job', { delivered: ready.length, held: held.size });
+  const reminded = await sendPlanReminders(now);
+  if (ready.length || held.size || reminded) logger.info('minute job', { delivered: ready.length, held: held.size, reminded });
+});
+
+// ---------------------------------------------------------------- planner
+
+/**
+ * Plan reminders that are due (personal plans under users/{uid}/plans, shared ones under
+ * rooms/{id}/plans). Repeating plans roll on to their next reminder. A reminder more than
+ * an hour late (e.g. functions were down) is skipped, not sent.
+ */
+async function sendPlanReminders(now: number): Promise<number> {
+  const db = getFirestore();
+  const snap = await db.collectionGroup('plans').where('remindAtMs', '<=', now).get();
+  let sent = 0;
+  for (const d of snap.docs) {
+    const p = d.data();
+    const parent = d.ref.parent.parent!;
+    const isRoom = parent.parent.id === 'rooms';
+    try {
+      // Claim it first (so two overlapping runs never send twice).
+      const next = rollReminder(p as any, now);
+      const claimed = await db.runTransaction(async (tx) => {
+        const cur = await tx.get(d.ref);
+        if (!cur.exists || cur.data()?.remindAtMs !== p.remindAtMs) return false;
+        tx.update(d.ref, { remindAtMs: next });
+        return true;
+      });
+      if (!claimed || now - Number(p.remindAtMs) > 3_600_000) continue;
+      const occurrence = Number(p.remindAtMs) + Number(p.remind ?? 60) * 60_000;
+      let recipients: string[];
+      if (isRoom) {
+        const room = (await parent.get()).data();
+        if (!room || room.left != null) continue;
+        recipients = reminderRecipients(room.members || [], p.rsvp);
+      } else recipients = [parent.id];
+      for (const uid of recipients) {
+        const settings = (await db.doc(`users/${uid}`).get()).data();
+        const tz = settings?.planner?.tz || p.tz || 'UTC';
+        const msg = reminderPush(p as any, occurrence, tz);
+        await pushTo(uid, { ...msg, tag: `plan-${d.id}`, url: isRoom ? `./?room=${parent.id}` : './?planner=1', ...(isRoom ? { room: parent.id } : { planner: '1' }) });
+        sent++;
+      }
+    } catch (e) {
+      logger.warn('plan reminder failed', { id: d.id, error: String(e) });
+    }
+  }
+  return sent;
+}
+
+/**
+ * Every 15 minutes: the morning summary for people whose chosen time has come ("Today:
+ * 2 plans, 3 tasks · Sam's waiting on 'Book tickets'"). One a day; nothing on an empty day.
+ */
+export const plannerSummary = onSchedule({ schedule: 'every 15 minutes', timeoutSeconds: 120 }, async () => {
+  const db = getFirestore();
+  const now = Date.now();
+  const users = await db.collection('users').where('planner.on', '==', true).get();
+  let sent = 0;
+  for (const u of users.docs) {
+    const s = u.data().planner;
+    const day = summaryDue(s, now);
+    if (!day) continue;
+    const uid = u.id;
+    const tz = s.tz || 'UTC';
+    // During quiet hours, wait (the window stays open for 3 hours).
+    if (isQuiet(now, u.data().quiet)) continue;
+    try {
+      await u.ref.set({ planner: { lastDay: day } }, { merge: true });
+      const [start] = dayBounds(now, tz);
+      const OPEN = 8_000_000_000_000_000;
+      const mine = await db.collection(`users/${uid}/plans`).where('untilMs', '>=', start).get();
+      const myTasks = await db.collection(`users/${uid}/tasks`).where('closedAtMs', '>=', OPEN).get();
+      let plans = plansToday(mine.docs.map((d) => d.data()), now, tz);
+      let tasks = tasksDue(myTasks.docs.map((d) => ({ ...d.data(), assignee: uid })), uid, now, tz).length;
+      let waiting: { name: string; title: string } | null = null;
+      const rooms = await db.collection('rooms').where('members', 'array-contains', uid).get();
+      for (const r of rooms.docs) {
+        if (r.data().left != null || r.data().self === true) continue;
+        const rp = await r.ref.collection('plans').where('untilMs', '>=', start).get();
+        plans += plansToday(rp.docs.map((d) => d.data()).filter((p) => p.rsvp?.[uid] !== 'out'), now, tz);
+        const rt = await r.ref.collection('tasks').where('closedAtMs', '>=', OPEN).get();
+        const due = tasksDue(rt.docs.map((d) => d.data()), uid, now, tz);
+        tasks += due.length;
+        const theirs = rt.docs.map((d) => d.data()).find((t) => !t.done && t.createdBy !== uid && (t.assignee === uid || t.assignee === 'both'));
+        if (!waiting && theirs) {
+          const who = (await r.ref.collection('members').doc(String(theirs.createdBy)).get()).data();
+          waiting = { name: String(who?.name || 'Someone').split(/\s+/)[0], title: String(theirs.title || '') };
+        }
+      }
+      const msg = summaryPush(plans, tasks, waiting);
+      if (!msg) continue;
+      await pushTo(uid, { ...msg, tag: 'planner-summary', url: './?planner=1', planner: '1' });
+      sent++;
+    } catch (e) {
+      logger.warn('planner summary failed', { uid, error: String(e) });
+    }
+  }
+  if (sent) logger.info('planner summaries', { sent });
+});
+
+/** A shared task: 👋 nudges go to the assignee; "Sam finished ✓ Book tickets" to whoever assigned it. */
+export const plannerTaskChanged = onDocumentUpdated('rooms/{roomId}/tasks/{taskId}', async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  const kind = taskEvent(before as any, after as any);
+  if (!kind || !after) return;
+  const db = getFirestore();
+  const { roomId } = event.params;
+  const room = (await db.doc(`rooms/${roomId}`).get()).data();
+  if (!room || room.left != null) return;
+  const members: string[] = room.members || [];
+  const actor = kind === 'nudge' ? String(after.createdBy) : String(after.doneBy);
+  const to = kind === 'nudge' ? nudgeTarget(after as any, members) : String(after.createdBy);
+  if (!to || to === actor || !members.includes(to)) return;
+  const c = (await db.doc(`users/${to}/contacts/${actor}`).get()).data();
+  if (isMuted({ muted: c?.muted, mutedUntilMs: c?.mutedUntil?.toMillis?.() ?? null }, Date.now())) return;
+  const who = String((await db.doc(`rooms/${roomId}/members/${actor}`).get()).data()?.name || 'Hi').split(/\s+/)[0];
+  const title = String(after.title || 'a task');
+  await pushTo(to, kind === 'nudge'
+    ? { title: `👋 ${who}`, body: `A gentle reminder: ${title}`, tag: `task-${event.params.taskId}`, url: `./?room=${roomId}`, room: roomId }
+    : { title: who, body: `${who} finished ✓ ${title}`, tag: `task-${event.params.taskId}`, url: `./?room=${roomId}`, room: roomId });
 });
 
 

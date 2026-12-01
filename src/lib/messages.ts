@@ -31,6 +31,7 @@ export function snippetOf(m: Pick<Message, 'kind' | 'text' | 'link' | 'deleted'>
     case 'photo': return m.viewLimit ? '📷 Photo' : cut(m.text ? `📷 ${m.text}` : '📷 Photo', max);
     case 'voice': return '🎤 Voice note';
     case 'drop': return cut(`Dropped ${dropTitle}`, max);
+    case 'plan': return cut(m.text || '📅 Plan', max);
     default: return '';
   }
 }
