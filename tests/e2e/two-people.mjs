@@ -2130,7 +2130,7 @@ try {
 
   step('Planner 2 · After a shared plan: “How was it?” — stars go to the Scrapbook');
   {
-    const room = await alice.evaluate(() => localStorage.getItem('hi.room'));
+    const room = stRoom; // Alice and Bob's chat
     const rd = await (await fetch(`${ST_DB}/rooms/${room}`, { headers: ST_H })).json();
     const owner = rd.fields.owner.stringValue;
     const start = Date.now() - 2 * 86400000;
