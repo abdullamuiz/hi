@@ -146,6 +146,36 @@ export const notifyThreadReply = onDocumentCreated(`${MESSAGE}/replies/{replyId}
   await notifyMembers(roomId, tabId, reply, threadBody(String(reply.text || '')));
 });
 
+/** A reply to a note, inside a chat: tell the other person (muted chats and quiet hours stay silent). */
+export const notifyNoteReply = onDocumentCreated('rooms/{roomId}/noteThreads/{noteId}/noteReplies/{replyId}', async (event) => {
+  const reply = event.data?.data();
+  if (!reply) return;
+  const { roomId, noteId } = event.params;
+  const db = getFirestore();
+  const room = (await db.doc(`rooms/${roomId}`).get()).data();
+  const owner = (await db.doc(`rooms/${roomId}/noteThreads/${noteId}`).get()).data()?.owner;
+  const sender = (await db.doc(`rooms/${roomId}/members/${reply.uid}`).get()).data();
+  const first = String(sender?.name || 'Hi').split(/\s+/)[0];
+  const now = Date.now();
+  for (const uid of (room?.members || []).filter((u: string) => u !== reply.uid)) {
+    const c = (await db.doc(`users/${uid}/contacts/${reply.uid}`).get()).data();
+    if (isMuted({ muted: c?.muted, mutedUntilMs: c?.mutedUntil?.toMillis?.() ?? null }, now)) continue;
+    if (isQuiet(now, (await db.doc(`users/${uid}`).get()).data()?.quiet)) continue;
+    const text = String(reply.text || '').slice(0, 120);
+    await pushTo(uid, {
+      title: first, body: owner === uid ? `Replied to your note: ${text}` : `On their note: ${text}`,
+      tag: `note-${roomId}`, url: `./?room=${roomId}`, room: roomId,
+    });
+  }
+});
+
+/** Someone found me by @username and asked to chat. */
+export const notifyChatRequest = onDocumentCreated('chatRequests/{rid}', async (event) => {
+  const r = event.data?.data();
+  if (!r?.to) return;
+  await pushTo(String(r.to), { title: 'Hi', body: `${String(r.fromName || 'Someone').slice(0, 40)} wants to chat`, tag: `request-${event.params.rid}`, url: './' });
+});
+
 /**
  * Sends a Web Push to the other member's devices. Skipped for a muted chat. During the
  * recipient's quiet hours it's held and summed up later, unless the sender marked it
@@ -531,7 +561,18 @@ export const deleteAccount = onCall({ timeoutSeconds: 120 }, async (req) => {
   for (const id of plan.remove) await db.recursiveDelete(db.doc(`rooms/${id}`));
   await db.recursiveDelete(db.doc(`users/${uid}`));
   await db.doc(`urgentCounts/${uid}`).delete();
-  await db.doc(`profiles/${uid}`).delete();
+  // Release the @username, notes and chat requests too.
+  const uname = (await db.doc(`profiles/${uid}`).get()).data()?.username;
+  if (typeof uname === 'string' && uname) {
+    const u = await db.doc(`usernames/${uname}`).get();
+    if (u.data()?.uid === uid) await u.ref.delete();
+  }
+  for (const side of ['from', 'to']) {
+    const reqs = await db.collection('chatRequests').where(side, '==', uid).get();
+    await Promise.all(reqs.docs.map((d) => d.ref.delete()));
+  }
+  await db.doc(`requestLimits/${uid}`).delete();
+  await db.recursiveDelete(db.doc(`profiles/${uid}`));
   await getAuth().deleteUser(uid);
   logger.info('account deleted', { left: plan.leave.length, removed: plan.remove.length });
   return { left: plan.leave.length, removed: plan.remove.length };

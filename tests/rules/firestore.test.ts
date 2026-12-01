@@ -1631,3 +1631,140 @@ describe('Google Calendar', () => {
     await assertFails(deleteDoc(doc(alice(), 'users/alice/gcal/state')));
   });
 });
+
+describe('notes, note threads, @usernames, chat requests', () => {
+  const in24 = () => new Date(Date.now() + 24 * 3600_000);
+  async function seedNote(uid = 'bob', id = 'note00001') {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'profiles', uid, 'notes', id), { text: 'beach', emoji: '🏖', at: new Date(), expiresAt: new Date(Date.now() + 20 * 3600_000) });
+    });
+  }
+  async function noteExpiry(id = 'note00001', uid = 'bob') {
+    let t: any;
+    await env.withSecurityRulesDisabled(async (ctx) => { t = (await getDoc(doc(ctx.firestore(), 'profiles', uid, 'notes', id))).data()!.expiresAt; });
+    return t;
+  }
+
+  it('only the owner posts notes, stamped now and lasting about 24 hours', async () => {
+    const note = { text: 'exam tomorrow', emoji: '📚', at: serverTimestamp(), expiresAt: in24() };
+    await assertSucceeds(setDoc(doc(alice(), 'profiles', 'alice', 'notes', 'note00001'), note));
+    await assertFails(setDoc(doc(eve(), 'profiles', 'alice', 'notes', 'note00002'), note));
+    await assertFails(setDoc(doc(alice(), 'profiles', 'alice', 'notes', 'note00003'), { ...note, expiresAt: new Date(Date.now() + 72 * 3600_000) }));
+    await assertFails(setDoc(doc(alice(), 'profiles', 'alice', 'notes', 'note00004'), { ...note, at: new Date(2020, 1, 1) }));
+    await assertFails(setDoc(doc(alice(), 'profiles', 'alice', 'notes', 'note00005'), { ...note, text: 'x'.repeat(61) }));
+    await assertSucceeds(getDoc(doc(eve(), 'profiles', 'alice', 'notes', 'note00001')));
+    await assertFails(updateDoc(doc(alice(), 'profiles', 'alice', 'notes', 'note00001'), { text: 'changed' }));
+    await assertFails(deleteDoc(doc(eve(), 'profiles', 'alice', 'notes', 'note00001')));
+    await assertSucceeds(deleteDoc(doc(alice(), 'profiles', 'alice', 'notes', 'note00001')));
+  });
+
+  it('a note thread lives in the chat: members only, matching the note’s end, seen-by and one reaction each', async () => {
+    await seedRoom();
+    await seedNote();
+    const exp = await noteExpiry();
+    const t = (db: Firestore) => doc(db, 'rooms', ROOM, 'noteThreads', 'note00001');
+    await assertFails(setDoc(t(eve()), { owner: 'bob', expiresAt: exp, seenBy: ['eve'], rx: {} }));
+    await assertFails(setDoc(t(alice()), { owner: 'bob', expiresAt: in24(), seenBy: ['alice'], rx: {} }));
+    await assertFails(setDoc(t(alice()), { owner: 'bob', expiresAt: exp, seenBy: ['bob'], rx: {} }));
+    await assertSucceeds(setDoc(t(alice()), { owner: 'bob', expiresAt: exp, seenBy: ['alice'], rx: { alice: '🔥' } }));
+    await assertSucceeds(updateDoc(t(bob()), { seenBy: arrayUnion('bob'), 'rx.bob': '😂' }));
+    await assertFails(updateDoc(t(bob()), { 'rx.alice': '❤️' }));
+    await assertFails(updateDoc(t(bob()), { seenBy: ['bob'] }));
+    await assertFails(updateDoc(t(alice()), { expiresAt: in24() }));
+    // Replies: by me, ending with the thread.
+    const r = (db: Firestore) => collection(db, 'rooms', ROOM, 'noteThreads', 'note00001', 'noteReplies');
+    await assertSucceeds(setDoc(doc(r(alice()), 'r1'), { uid: 'alice', text: 'jealous!', at: serverTimestamp(), expiresAt: exp }));
+    await assertFails(setDoc(doc(r(alice()), 'r2'), { uid: 'bob', text: 'not me', at: serverTimestamp(), expiresAt: exp }));
+    await assertFails(setDoc(doc(r(alice()), 'r3'), { uid: 'alice', text: 'late', at: serverTimestamp(), expiresAt: in24() }));
+    await assertFails(setDoc(doc(r(eve()), 'r4'), { uid: 'eve', text: 'hi', at: serverTimestamp(), expiresAt: exp }));
+    await assertFails(getDocs(r(eve())));
+    await assertSucceeds(getDocs(r(bob())));
+  });
+
+  it('seen and react can both create the thread (merge writes)', async () => {
+    await seedRoom();
+    await seedNote();
+    const exp = await noteExpiry();
+    const t = (db: Firestore) => doc(db, 'rooms', ROOM, 'noteThreads', 'note00001');
+    await assertSucceeds(setDoc(t(alice()), { owner: 'bob', expiresAt: exp, seenBy: arrayUnion('alice') }, { merge: true }));
+    await assertSucceeds(setDoc(t(alice()), { owner: 'bob', expiresAt: exp, seenBy: arrayUnion('alice'), rx: { alice: '🔥' } }, { merge: true }));
+    await assertSucceeds(setDoc(t(alice()), { owner: 'bob', expiresAt: exp, seenBy: arrayUnion('alice'), rx: { alice: deleteField() } }, { merge: true }));
+    await assertFails(setDoc(t(alice()), { owner: 'alice', expiresAt: exp, seenBy: arrayUnion('alice') }, { merge: true }));
+  });
+
+  it('a thread and its first reply can be written together', async () => {
+    await seedRoom();
+    await seedNote();
+    const exp = await noteExpiry();
+    const db = alice();
+    const b = writeBatch(db);
+    b.set(doc(db, 'rooms', ROOM, 'noteThreads', 'note00001'), { owner: 'bob', expiresAt: exp, seenBy: ['alice'], rx: {} });
+    b.set(doc(db, 'rooms', ROOM, 'noteThreads', 'note00001', 'noteReplies', 'r1'), { uid: 'alice', text: 'hi', at: serverTimestamp(), expiresAt: exp });
+    await assertSucceeds(b.commit());
+  });
+
+  it('@usernames: claimed with the profile in one batch, one owner each', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'profiles', 'alice'), { name: 'Alice', photo: null, about: '', note: null, updatedAt: new Date() });
+      await setDoc(doc(ctx.firestore(), 'profiles', 'eve'), { name: 'Eve', photo: null, about: '', note: null, updatedAt: new Date() });
+    });
+    const claim = (db: Firestore, uid: string, name: string) => {
+      const b = writeBatch(db);
+      b.set(doc(db, 'usernames', name), { uid });
+      b.set(doc(db, 'profiles', uid), { username: name, findable: true, updatedAt: serverTimestamp() }, { merge: true });
+      return b.commit();
+    };
+    await assertSucceeds(claim(alice(), 'alice', 'alice.w'));
+    await assertFails(claim(eve(), 'eve', 'alice.w'));
+    await assertFails(claim(eve(), 'eve', '.bad'));
+    // The profile can't name a username it doesn't hold.
+    await assertFails(updateDoc(doc(eve(), 'profiles', 'eve'), { username: 'alice.w', updatedAt: serverTimestamp() }));
+    // Can't hold a name without the profile pointing at it.
+    await assertFails(setDoc(doc(eve(), 'usernames', 'eve1'), { uid: 'eve' }));
+    // Change: claim new, release old.
+    const db = alice();
+    const b = writeBatch(db);
+    b.set(doc(db, 'usernames', 'alice2'), { uid: 'alice' });
+    b.delete(doc(db, 'usernames', 'alice.w'));
+    b.set(doc(db, 'profiles', 'alice'), { username: 'alice2', updatedAt: serverTimestamp() }, { merge: true });
+    await assertSucceeds(b.commit());
+    await assertFails(deleteDoc(doc(eve(), 'usernames', 'alice2')));
+    await assertSucceeds(getDoc(doc(eve(), 'usernames', 'alice2')));
+    await assertFails(updateDoc(doc(alice(), 'profiles', 'alice'), { nameLower: 'someone else', updatedAt: serverTimestamp() }));
+  });
+
+  it('chat requests: from me, with a fresh room I own, counted per day, not to people who blocked me', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'profiles', 'bob'), { name: 'Bob', photo: null, about: '', note: null, updatedAt: new Date(), findable: true });
+      await setDoc(doc(ctx.firestore(), 'profiles', 'eve'), { name: 'Eve', photo: null, about: '', note: null, updatedAt: new Date(), findable: false });
+      await setDoc(doc(ctx.firestore(), 'rooms', 'ra'), { owner: 'alice', ownerName: 'Alice', members: ['alice'], invites: [], inviteCode: 'c'.repeat(20), createdAt: new Date() });
+      await setDoc(doc(ctx.firestore(), 'rooms', 'rb'), { owner: 'alice', ownerName: 'Alice', members: ['alice'], invites: [], inviteCode: 'd'.repeat(20), createdAt: new Date() });
+    });
+    const now = new Date();
+    const day = now.getUTCFullYear() * 10000 + (now.getUTCMonth() + 1) * 100 + now.getUTCDate();
+    const ask = (db: Firestore, to: string, room: string, code: string, n: number, id = `alice_${to}`) => {
+      const b = writeBatch(db);
+      b.set(doc(db, 'requestLimits', 'alice'), { day, n });
+      b.set(doc(db, 'chatRequests', id), { from: 'alice', to, fromName: 'Alice', roomId: room, code, at: serverTimestamp() });
+      return b.commit();
+    };
+    await assertFails(ask(alice(), 'bob', 'ra', 'c'.repeat(20), 1, 'alice_eve'));
+    await assertFails(ask(alice(), 'bob', 'ra', 'x'.repeat(20), 1));
+    await assertFails(ask(alice(), 'bob', 'ra', 'c'.repeat(20), 5));
+    await assertSucceeds(ask(alice(), 'bob', 'ra', 'c'.repeat(20), 1));
+    // One pending per pair.
+    await assertFails(ask(alice(), 'bob', 'rb', 'd'.repeat(20), 2));
+    // Not to someone who turned off "find me".
+    await assertFails(ask(alice(), 'eve', 'rb', 'd'.repeat(20), 2));
+    await assertSucceeds(getDoc(doc(bob(), 'chatRequests', 'alice_bob')));
+    await assertFails(getDoc(doc(eve(), 'chatRequests', 'alice_bob')));
+    await assertSucceeds(getDocs(query(collection(bob(), 'chatRequests'), where('to', '==', 'bob'))));
+    await assertSucceeds(deleteDoc(doc(bob(), 'chatRequests', 'alice_bob')));
+    // Blocked.
+    await env.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), 'users', 'bob', 'blocked', 'alice'), { name: 'Alice', at: new Date() }); });
+    await assertFails(ask(alice(), 'bob', 'rb', 'd'.repeat(20), 2));
+    // The daily cap.
+    await env.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), 'requestLimits', 'alice'), { day, n: 20 }); });
+    await assertFails(setDoc(doc(alice(), 'requestLimits', 'alice'), { day, n: 21 }));
+  });
+});

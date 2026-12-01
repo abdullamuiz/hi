@@ -1,4 +1,6 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { searchPeople, sendChatRequest, type Person } from '../data/people';
+import { Avatar } from './Profile';
 import type { User } from 'firebase/auth';
 import { changeInvite, createRoom, ensureInviteCode, newInviteCode, removeRoom } from '../data/rooms';
 import { inviteLink } from '../lib/invite';
@@ -17,13 +19,17 @@ interface Props {
   onMakeSelf?(): Promise<void>;
   onToast(msg: string): void;
   onClose(): void;
+  /** For finding people by @username: my name on the request, chats I already have, people I've asked. */
+  myName?: string;
+  partnerOf?: Map<string, string>;
+  pending?: string[];
 }
 
 /**
  * Add a contact: makes a private two-person chat with a secret share link. The e-mail is
  * optional: no e-mail is sent, it only lets that address accept from inside the app.
  */
-export function AddContactSheet({ user, room, onOpenChat, onMakeSelf, onToast, onClose }: Props) {
+export function AddContactSheet({ user, room, onOpenChat, onMakeSelf, onToast, onClose, myName: requestName, partnerOf, pending }: Props) {
   const [email, setEmail] = useState(room?.invites[0] || '');
   const [savedEmail, setSavedEmail] = useState(room?.invites[0] || '');
   const [roomId, setRoomId] = useState(room?.id || '');
@@ -103,6 +109,7 @@ export function AddContactSheet({ user, room, onOpenChat, onMakeSelf, onToast, o
           <div class="sheet-sub">Each contact gets their own private chat, just the two of you.</div>
         </div>
         {err && <div class="err" role="alert">{err}</div>}
+        {partnerOf && <div class="fine add-or">Find someone already on Hi below, or make an invite link.</div>}
         <div class="stack" style={{ gap: '6px' }}>
           <label class="field-label" for="contact-email">Their e-mail (optional)</label>
           <input id="contact-email" class="field" type="email" inputMode="email" autocomplete="off" placeholder="them@example.com"
@@ -110,6 +117,9 @@ export function AddContactSheet({ user, room, onOpenChat, onMakeSelf, onToast, o
           <div class="fine">Hi doesn’t send e-mails. Adding it lets that address accept from inside the app. Either way, share the link with them.</div>
         </div>
         <button class="btn-primary" disabled={busy}>Create invite link</button>
+        {partnerOf && <FindPeople me={user.uid} partnerOf={partnerOf} pending={pending || []}
+          onOpen={(id) => onOpenChat?.(id)}
+          onAsk={(p) => run(async () => { await sendChatRequest(user, p.uid, requestName || myName); onToast(`Asked ${firstName(p.name, 'them')} to chat`); onClose(); })} />}
       </form>
     );
   }
@@ -145,6 +155,50 @@ export function AddContactSheet({ user, room, onOpenChat, onMakeSelf, onToast, o
         <button type="button" class="link-btn" disabled={busy} onClick={resetLink}>Make a new link</button>
         <button type="button" class="link-btn danger-text" disabled={busy} onClick={remove}>Remove invite</button>
       </div>
+    </div>
+  );
+}
+
+/** Search people who let others find them, by @username or name, and ask them to chat. */
+function FindPeople({ me, partnerOf, pending, onOpen, onAsk }: { me: string; partnerOf: Map<string, string>; pending: string[]; onOpen(roomId: string): void; onAsk(p: Person): void }) {
+  const [q, setQ] = useState('');
+  const [res, setRes] = useState<Person[] | null>(null);
+  useEffect(() => {
+    const v = q.trim();
+    if (v.replace(/^@/, '').length < 2) { setRes(null); return; }
+    let live = true;
+    const t = setTimeout(() => searchPeople(v, me).then((r) => { if (live) setRes(r); }).catch(() => { if (live) setRes([]); }), 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [q, me]);
+  return (
+    <div class="stack find-people" style={{ gap: '8px' }}>
+      <label class="field-label" for="find-people">Find people on Hi</label>
+      <input id="find-people" class="field" type="search" autocomplete="off" placeholder="Search @username or name"
+        value={q} onInput={(e) => setQ(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+      {res && !res.length && <div class="fine">Nobody found. They may have turned off “find me”, or aren’t on Hi yet: send an invite link.</div>}
+      {res && res.length > 0 && (
+        <ul class="people-list" aria-label="People found">
+          {res.map((p) => {
+            const chat = partnerOf.get(p.uid);
+            const asked = pending.includes(p.uid);
+            return (
+              <li class="person-row" key={p.uid}>
+                <Avatar profile={{ uid: p.uid, name: p.name, photo: p.photo, about: '', note: null }} name={p.name} size={40} />
+                <span class="person-text">
+                  <span class="person-name">{p.name || 'Someone'}</span>
+                  <span class="fine">@{p.username}{p.note ? ` · ${p.note}` : ''}</span>
+                </span>
+                {chat
+                  ? <button type="button" class="chip-btn" onClick={() => onOpen(chat)}>Open chat</button>
+                  : asked
+                    ? <span class="fine">Asked</span>
+                    : <button type="button" class="btn-primary small" onClick={() => onAsk(p)}>Ask to chat</button>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div class="fine">Only your name, photo, @username and note show here. E-mail addresses are never searched or shown.</div>
     </div>
   );
 }

@@ -17,6 +17,10 @@ export interface Profile {
   note: Note | null;
   /** Shared by them: day and month only. */
   birthday?: { m: number; d: number } | null;
+  /** @username (without the @), '' until claimed. */
+  username?: string;
+  /** Can be found by @username or name in Add contact (default on). */
+  findable?: boolean;
 }
 
 /** users/{me}/contacts/{uid} — private to me. */
@@ -44,6 +48,8 @@ function toProfile(uid: string, d: any): Profile {
     name: typeof d?.name === 'string' ? d.name : '',
     photo: typeof d?.photo === 'string' ? d.photo : null,
     about: typeof d?.about === 'string' ? d.about : '',
+    username: typeof d?.username === 'string' ? d.username : '',
+    findable: d?.findable !== false,
     birthday: d?.birthday && typeof d.birthday.m === 'number' && typeof d.birthday.d === 'number' ? { m: d.birthday.m, d: d.birthday.d } : null,
     note: n && typeof n === 'object'
       ? { text: String(n.text || ''), emoji: String(n.emoji || ''), atMs: n.at && typeof n.at.toMillis === 'function' ? n.at.toMillis() : null }
@@ -97,7 +103,7 @@ export interface ProfileInput {
 export async function saveProfile(user: User, input: ProfileInput, roomIds: string[]) {
   const name = input.name.trim().slice(0, 40);
   const about = input.about.trim().slice(0, 80);
-  await setDoc(doc(db, 'profiles', user.uid), { name, photo: input.photo, about, updatedAt: serverTimestamp() }, { merge: true });
+  await setDoc(doc(db, 'profiles', user.uid), { name, nameLower: name.toLowerCase(), photo: input.photo, about, updatedAt: serverTimestamp() }, { merge: true });
   if (user.displayName !== name) await updateProfile(user, { displayName: name }).catch(() => {});
   if (roomIds.length) {
     const b = writeBatch(db);

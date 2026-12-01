@@ -1967,3 +1967,84 @@ div.tod-card { opacity: .55; }
 .today-next-title i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex-shrink: 0; }
 .today-next-when { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-family: var(--head); font-weight: 700; font-size: 17px; white-space: nowrap; }
 .today-next-sub { grid-column: 1; grid-row: 2; font-size: 12.5px; opacity: .8; padding-left: 16px; }
+
+/* ---------------------------------------------------------------- notes (in the top bar) */
+.hdr { flex-wrap: wrap; position: relative; }
+/* With wrapping on, the name must not push the buttons to a second line: it shrinks first. */
+.hdr > .hdr-text { flex-basis: 0; }
+.hdr-note-wrap { flex-basis: 100%; order: 10; animation: hdr-note-in .28s ease-out; }
+@keyframes hdr-note-in { from { opacity: 0; max-height: 0; } to { opacity: 1; max-height: 80px; } }
+.hdr-note {
+  width: 100%; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 12px;
+  border-radius: 14px; border: 1px solid var(--line); background: var(--soft); color: var(--ink);
+  font-size: 14px; font-weight: 600; text-align: left; transition: background .25s, color .25s, border-color .25s;
+}
+.hdr-note.new { background: var(--them); color: var(--on-them); border-color: var(--them); }
+.hdr-note-who { font-weight: 500; opacity: .7; flex-shrink: 0; }
+.hdr-note-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hdr-note-more { font-size: 12px; opacity: .75; flex-shrink: 0; }
+.hdr-note-new { font-size: 11px; font-weight: 700; letter-spacing: .5px; flex-shrink: 0; display: flex; align-items: center; gap: 6px; }
+.hdr-note-new::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.hdr-note-left { font-size: 12px; color: var(--muted); font-weight: 500; flex-shrink: 0; }
+.note-backdrop { position: fixed; inset: 0; background: rgba(10, 12, 24, .45); z-index: 30; }
+.note-panel {
+  position: absolute; left: 0; right: 0; top: 100%; z-index: 31; margin-top: -1px;
+  background: var(--surface); border-radius: 0 0 24px 24px; padding: 4px 16px 6px;
+  box-shadow: 0 16px 30px rgba(0, 0, 0, .25); display: flex; flex-direction: column; gap: 10px;
+  max-height: 72vh; overflow: auto; animation: note-drop .22s ease-out;
+}
+@keyframes note-drop { from { transform: translateY(-12px); opacity: 0; } to { transform: none; opacity: 1; } }
+.note-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-top: 6px; }
+.note-tab { flex-shrink: 0; border: 1px solid var(--line); background: var(--soft); color: var(--muted); border-radius: 99px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.note-tab.on { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.note-tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--them); }
+.note-big { background: var(--them); color: var(--on-them); border-radius: 18px 18px 18px 6px; padding: 12px 14px; font-size: 18px; font-weight: 600; word-break: break-word; }
+.note-meta { display: flex; align-items: center; gap: 10px; }
+.note-meta .fine { flex: 1; }
+.note-rx-got { font-size: 18px; letter-spacing: 2px; }
+.note-rx { display: flex; gap: 6px; }
+.note-rx-btn { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: var(--soft); font-size: 19px; }
+.note-rx-btn.on { border-color: var(--them); background: color-mix(in srgb, var(--them) 22%, transparent); }
+.note-thread { display: flex; flex-direction: column; gap: 6px; }
+.note-reply { align-self: flex-start; max-width: 82%; background: color-mix(in srgb, var(--them) 18%, var(--surface)); padding: 7px 12px; border-radius: 16px; font-size: 14px; display: flex; flex-direction: column; word-break: break-word; }
+.note-reply.mine { align-self: flex-end; background: var(--me); color: var(--on-me); }
+.note-reply.mine .fine { color: inherit; opacity: .7; }
+.note-reply .fine { font-size: 11px; }
+.note-empty { text-align: center; padding: 4px 0; }
+.note-reply-form { display: flex; gap: 8px; align-items: center; }
+.note-reply-form .field { flex: 1; min-width: 0; }
+.note-grab { align-self: center; border: none; background: none; padding: 8px 30px; }
+.note-grab span { display: block; width: 40px; height: 5px; border-radius: 9px; background: var(--line-2); }
+
+/* Notes to self: my notes */
+.your-note-card { margin: 10px 12px 4px; padding: 12px 14px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.your-note-head { display: flex; flex-direction: column; gap: 2px; }
+.your-note { display: flex; flex-direction: column; gap: 8px; }
+.your-note-text { background: var(--them); color: var(--on-them); border-radius: 14px 14px 14px 4px; padding: 8px 12px; font-weight: 600; align-self: flex-start; max-width: 100%; word-break: break-word; }
+.your-note-row { display: flex; align-items: center; gap: 8px; }
+.your-note-row .fine { margin-left: auto; }
+.your-note-add { align-self: flex-start; }
+
+/* Chats list: my note on Notes to self, theirs on their avatar */
+.my-note-tag { display: inline-flex; align-self: flex-start; max-width: 100%; margin-top: 3px; padding: 3px 10px; border-radius: 99px; font-size: 12.5px; background: color-mix(in srgb, var(--them) 20%, transparent); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-avatar { position: relative; flex-shrink: 0; display: inline-flex; }
+.row-note {
+  position: absolute; left: 14px; top: -20px; max-width: 110px; z-index: 1;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 12px 12px 12px 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 3px 8px rgba(0, 0, 0, .18);
+}
+.row-note-dot { position: absolute; right: 2px; top: 2px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
+.chat-row:has(.row-note) .chat-open { padding-top: 26px; }
+
+/* Chat requests and finding people */
+.request-top { display: flex; gap: 12px; align-items: center; }
+.request-top h2 { margin: 0; }
+.people-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.person-row { display: flex; align-items: center; gap: 10px; }
+.person-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.person-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-text .fine { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.find-people { padding-top: 12px; border-top: 1px solid var(--line); }
+.toggle-row { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.toggle-row input { width: 20px; height: 20px; accent-color: var(--them); }

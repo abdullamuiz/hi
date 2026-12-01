@@ -1,3 +1,5 @@
+import { claimUsername, setFindable, usernameFree } from '../data/people';
+import { normaliseUsername, validUsername } from '../lib/notes';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { User } from 'firebase/auth';
 import {
@@ -120,6 +122,7 @@ export function ProfileForm({ user, profile, roomIds, submitLabel, onSaved }: Fo
           onInput={(e) => setAbout(e.currentTarget.value)} />
         <div class="fine counter">{about.length}/{ABOUT_MAX}</div>
       </div>
+      {profile && <UsernameField user={user} current={profile.username || ''} findable={profile.findable !== false} />}
       {err && <div class="err" role="alert">{err}</div>}
       <button class="btn-primary" disabled={busy || !name.trim()}>{busy ? 'Saving…' : submitLabel}</button>
     </form>
@@ -367,6 +370,48 @@ export function DeleteAccountSheet({ user, onCancel }: { user: User; onCancel():
         ? <button type="button" class="btn-primary" onClick={() => signOut()}>Sign out now</button>
         : <button type="button" class="btn-danger" disabled={busy} onClick={go}>{busy ? 'Deleting…' : 'Delete my account forever'}</button>}
       <button type="button" class="btn-ghost" disabled={busy} onClick={onCancel}>Cancel</button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- @username
+
+/** My @username (checked as I type) and whether people can find me by it. */
+export function UsernameField({ user, current, findable }: { user: User; current: string; findable: boolean }) {
+  const [v, setV] = useState(current);
+  const [state, setState] = useState<'' | 'checking' | 'free' | 'taken' | 'bad' | 'saved'>('');
+  const [busy, setBusy] = useState(false);
+  const [find, setFind] = useState(findable);
+  useEffect(() => { setV(current); }, [current]);
+  useEffect(() => {
+    const n = normaliseUsername(v);
+    if (!n || n === current) { setState(''); return; }
+    if (!validUsername(n)) { setState('bad'); return; }
+    setState('checking');
+    let live = true;
+    const t = setTimeout(() => usernameFree(n, user.uid).then((ok) => { if (live) setState(ok ? 'free' : 'taken'); }).catch(() => { if (live) setState(''); }), 350);
+    return () => { live = false; clearTimeout(t); };
+  }, [v, current]);
+  const save = async () => {
+    const n = normaliseUsername(v);
+    setBusy(true);
+    try { await claimUsername(user, n, current || null, null); setState('saved'); } catch (x: any) { setState(/taken/.test(String(x?.message)) ? 'taken' : 'bad'); } finally { setBusy(false); }
+  };
+  const msg = { '': '', checking: 'Checking…', free: 'Available', taken: 'Taken. Try another.', bad: '3–20 letters, numbers, dots or underscores.', saved: 'Saved' }[state];
+  return (
+    <div class="stack" style={{ gap: '6px' }}>
+      <label class="field-label" for="profile-username">@username</label>
+      <div class="inline-form">
+        <input id="profile-username" class="field" value={v} maxLength={21} autocomplete="off" autoCapitalize="none" spellcheck={false}
+          onInput={(e) => setV(e.currentTarget.value.replace(/^@/, '').toLowerCase())} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+        <button type="button" class="btn-primary sm" disabled={busy || state !== 'free'} onClick={save}>Save</button>
+      </div>
+      {msg && <div class={`fine${state === 'taken' || state === 'bad' ? ' danger-text' : ''}`} role="status">{msg}</div>}
+      <label class="toggle-row">
+        <input type="checkbox" checked={find} onChange={(e) => { const on = e.currentTarget.checked; setFind(on); setFindable(user.uid, on).catch(() => setFind(!on)); }} />
+        <span>Let people find me by @username or name</span>
+      </label>
+      <div class="fine">When on, people on Hi can search for you and ask to chat. Your e-mail is never shown or searched.</div>
     </div>
   );
 }
