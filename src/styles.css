@@ -1955,3 +1955,8 @@ div.tod-card { opacity: .55; }
 .gcal-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--pl-google); margin: 0 2px; flex: none; }
 .gcal-confirm { display: flex; flex-direction: column; gap: 6px; }
 .gcal a.btn-ghost, .pl-actions a.btn-ghost { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+
+/* One-time "Connect Google Calendar" card at the top of the planner */
+.gcal-prompt { display: flex; flex-direction: column; gap: 10px; margin: 8px 12px; padding: 14px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); }
+.gcal-prompt-txt { display: flex; flex-direction: column; gap: 4px; }
+.gcal-prompt-btns { display: flex; gap: 8px; }

@@ -27,7 +27,7 @@ import {
 } from './Planner2';
 import { busyLabel, planColour } from '../lib/gcal';
 import { googleBusy } from '../data/gcal';
-import { GcalSettings } from './GoogleCal';
+import { GcalPrompt, GcalSettings } from './GoogleCal';
 
 /** Someone I share a chat with (a planner "calendar"). */
 export interface PlanContact { roomId: string; uid: string; name: string }
@@ -187,6 +187,7 @@ export function PlannerScreen({ me, contacts, data, settings, onRange, onClose, 
       </div>
 
       <div class="planner-body">
+        {view !== 'tasks' && <GcalPrompt me={me} onToast={onToast} />}
         {!data.ready && <div class="fine center">Loading…</div>}
         {view === 'day' && <DayView day={day} now={now} me={me} data={data} nameOfRoom={nameOfRoom}
           onPlan={(occ) => setSheet({ kind: 'plan', occ })} onTask={(t) => setSheet({ kind: 'task', id: t.id })}

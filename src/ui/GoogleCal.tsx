@@ -68,3 +68,30 @@ export function GcalSettings({ me, onToast }: { me: string; onToast(t: string): 
     </div>
   );
 }
+
+const PROMPT_KEY = 'hi.gcalPrompt';
+/** A one-time card at the top of the planner: connect Google Calendar, or "Not now" (hidden on this device). */
+export function GcalPrompt({ me, onToast }: { me: string; onToast(t: string): void }) {
+  const s = useGcal(me);
+  const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(PROMPT_KEY) === 'off'; } catch { return false; } });
+  const [going, setGoing] = useState(false);
+  if (hidden || !s || s.connected) return null;
+  const hide = () => { setHidden(true); try { localStorage.setItem(PROMPT_KEY, 'off'); } catch { /* ignore */ } };
+  const connect = () => {
+    setGoing(true);
+    connectGoogle().catch((e) => { setGoing(false); onToast(e?.message || 'Could not open Google. Try again.'); });
+  };
+  return (
+    <div class="gcal-prompt" role="region" aria-label="Connect Google Calendar">
+      <div class="gcal-prompt-txt">
+        <b>🗓 Bring in your Google Calendar?</b>
+        <span class="fine">See your Google events here, keep Hi plans in a “Hi” calendar in Google, and let Find a time check when you’re both busy.</span>
+      </div>
+      <div class="gcal-prompt-btns">
+        <button type="button" class="btn-primary small" disabled={going} onClick={connect}>{going ? 'Opening Google…' : 'Connect'}</button>
+        <button type="button" class="btn-ghost small" onClick={hide}>Not now</button>
+      </div>
+      <span class="fine">You can connect any time in ⚙︎ Settings.</span>
+    </div>
+  );
+}
