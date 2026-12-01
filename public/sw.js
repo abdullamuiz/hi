@@ -1,6 +1,6 @@
 /* Drops Chat service worker: offline app shell + Web Push (FCM).
  * Plain JS on purpose — no build step, no Firebase SDK, no config needed here. */
-const VERSION = 'hi-v8';
+const VERSION = 'hi-v9';
 // Photos and voice notes: cache-first, kept across app updates, capped (oldest out first).
 const MEDIA = 'hi-media-v1';
 const MEDIA_MAX = 250;

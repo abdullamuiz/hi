@@ -17,12 +17,15 @@ import { sendInvitePushes } from './invites.js';
 import { mediaPatch, mediaPushBody } from './media.js';
 import { alertPayload, alertTargets, emailApprovalOk, Refused, signOutOthersPlan, tokensOfDevice, type DeviceDoc, type TokenDoc } from './devices.js';
 import { birthdayHeadsUp, dayBounds, nudgeTarget, plansToday, reminderPush, reminderRecipients, reviewDue, reviewPush, rollReminder, summaryDue, summaryPush, taskEvent, tasksDue, weekCounts } from './planner.js';
+import { gcalForget, gcalMaintenance } from './gcalFunctions.js';
 import { feedIcs, feedPlans, parseFeedPath, sameKey, type FeedPlan } from './feed.js';
 import { dayKeyIn, due, expiryMs, isMuted, isQuiet, scheduledToMessage, summaryText, urgentDecision, type Held } from './delivery.js';
 
 initializeApp();
 // Small, capped instances keep a two-person app comfortably inside the free tier.
 setGlobalOptions({ region: 'us-central1', maxInstances: 3, memory: '256MiB' });
+
+export { gcalStart, gcalCallback, gcalDisconnect, gcalCalendars, gcalEvents, gcalBusy, gcalWebhook, gcalPersonalPlan, gcalSharedPlan } from './gcalFunctions.js';
 
 const MESSAGE = 'rooms/{roomId}/tabs/{tabId}/messages/{msgId}';
 const VIDEO_RE = /(^|\.)(youtube\.com|youtu\.be|vimeo\.com|netflix\.com|tiktok\.com|twitch\.tv|dailymotion\.com)$/i;
@@ -378,6 +381,8 @@ export const plannerSummary = onSchedule({ schedule: 'every 15 minutes', timeout
     }
   }
   if (sent) logger.info('planner summaries', { sent });
+  // Google Calendar: catch up on changes and keep push channels alive.
+  await gcalMaintenance(now).catch((e) => logger.warn('gcal maintenance failed', { error: String(e) }));
 });
 
 /** "🗓 Your week: 5 done · 2 missed · 3 coming up". false when there's nothing to say. */
@@ -517,6 +522,7 @@ export const deleteAccount = onCall({ timeoutSeconds: 120 }, async (req) => {
   const uid = req.auth?.uid;
   if (!uid) throw new HttpsError('unauthenticated', 'Sign in first.');
   const db = getFirestore();
+  await gcalForget(uid).catch(() => {});
   const rooms = await db.collection('rooms').where('members', 'array-contains', uid).get();
   const plan = accountPlan(uid, rooms.docs.map((d) => ({ id: d.id, members: d.data().members })));
   for (const id of plan.leave) {
