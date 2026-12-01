@@ -2128,6 +2128,88 @@ try {
   await shot(bob, 'planner2-birthday');
   await bob.getByRole('button', { name: 'Close planner' }).click();
 
+  step('Planner 3 · Google Calendar: connect (the emulator pretends to be Google), see events, Find a time, disconnect');
+  {
+    // Connect from planner settings; Google sends each person back to the planner's settings.
+    const connectG = async (page, name) => {
+      await page.getByRole('button', { name: 'Open your planner' }).click();
+      await page.locator('.planner').getByRole('button', { name: 'Planner settings' }).click();
+      const gs = page.getByRole('dialog', { name: 'Planner settings' });
+      await gs.getByRole('button', { name: 'Connect Google Calendar' }).waitFor({ timeout: 15000 });
+      await gs.locator('.gcal').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(200);
+      await shot(page, `planner3-connect-${name}`);
+      await gs.getByRole('button', { name: 'Connect Google Calendar' }).click();
+      await page.waitForURL(/gcal=connected/, { timeout: 30000 }).catch(() => {});
+      const back = page.getByRole('dialog', { name: 'Planner settings' });
+      await back.getByText(/Connected\. Your Hi plans/).waitFor({ timeout: 40000 });
+      await page.getByText('Google Calendar connected').waitFor();
+      await page.locator('#splash').waitFor({ state: 'detached', timeout: 15000 });
+      assert.ok(!/gcal=/.test(page.url()), 'the way-back link is tidied away');
+      return back;
+    };
+    const gsA = await connectG(alice, 'alice');
+    await gsA.getByLabel(/Calendar \(main\)/).waitFor();
+    assert.equal(await gsA.getByLabel(/Calendar \(main\)/).isChecked(), true);
+    await gsA.getByLabel(/Work/).check();
+    await gsA.locator('.gcal').scrollIntoViewIfNeeded();
+    await alice.waitForTimeout(300);
+    await shot(alice, 'planner3-connected');
+    await alice.keyboard.press('Escape');
+    // Google events show (read-only, slate) next to Hi plans; Work was just added.
+    const plG = alice.locator('.planner');
+    // (Attached, not visible: the day's timeline may be scrolled to the current hour.)
+    await plG.locator('.pl-ev.c-google', { hasText: 'Dentist' }).waitFor({ state: 'attached', timeout: 20000 });
+    await plG.locator('.pl-ev.c-google', { hasText: 'Team stand-up' }).waitFor({ state: 'attached', timeout: 20000 });
+    await plG.locator('.pl-ev.c-google', { hasText: 'Dentist' }).scrollIntoViewIfNeeded();
+    await alice.waitForTimeout(300);
+    await shot(alice, 'planner3-day');
+    await plG.locator('.pl-ev.c-google', { hasText: 'Dentist' }).click();
+    const gd = alice.getByRole('dialog', { name: 'Dentist' });
+    await gd.getByText('From your Google Calendar. Only you can see it in Hi.').waitFor();
+    assert.ok(await gd.getByRole('link', { name: 'Open in Google Calendar' }).getAttribute('href'));
+    assert.equal(await gd.getByRole('button', { name: 'Edit' }).count(), 0);
+    await shot(alice, 'planner3-event');
+    await alice.keyboard.press('Escape');
+    await plG.getByRole('tab', { name: 'Week', exact: true }).click();
+    await plG.locator('.pl-week .pl-ev.c-google', { hasText: 'Team offsite' }).first().waitFor();
+    await shot(alice, 'planner3-week');
+    await plG.getByRole('tab', { name: 'Day', exact: true }).click();
+    await alice.getByRole('button', { name: 'Close planner' }).click();
+
+    // Bob connects too (light mode), so Find a time can use both calendars (busy times only).
+    const gsB = await connectG(bob, 'bob');
+    await gsB.getByLabel(/Let Find a time see when I’m busy/).waitFor();
+    assert.equal(await gsB.getByLabel(/Let Find a time see when I’m busy/).isChecked(), true);
+    await bob.keyboard.press('Escape');
+    await bob.locator('.planner .pl-ev.c-google', { hasText: 'Dentist' }).waitFor({ state: 'attached', timeout: 20000 });
+    await bob.locator('.planner .pl-ev.c-google', { hasText: 'Dentist' }).scrollIntoViewIfNeeded();
+    await shot(bob, 'planner3-day-light');
+    await bob.getByRole('button', { name: 'Close planner' }).click();
+
+    await alice.getByRole('button', { name: 'Open your planner' }).click();
+    await alice.locator('.planner').getByRole('button', { name: 'New plan or task' }).click();
+    await alice.locator('#pl-what').fill('Dinner');
+    await alice.locator('.pl-pills').getByRole('button', { name: 'Bobby 🐻' }).click();
+    await alice.getByRole('button', { name: '🕐 Suggest times' }).click();
+    await alice.getByText('Using both Google Calendars (yours and Bobby 🐻’s).').waitFor({ timeout: 20000 });
+    await alice.waitForTimeout(200);
+    await shot(alice, 'planner3-find-a-time');
+    await alice.keyboard.press('Escape');
+
+    // Disconnect (and delete the Hi calendar in Google): back to "Connect".
+    await alice.locator('.planner').getByRole('button', { name: 'Planner settings' }).click();
+    const gsA2 = alice.getByRole('dialog', { name: 'Planner settings' });
+    await gsA2.getByRole('button', { name: 'Disconnect' }).click();
+    await gsA2.getByLabel('Also delete the “Hi” calendar in Google').check();
+    await gsA2.locator('.gcal-confirm').getByRole('button', { name: 'Disconnect' }).click();
+    await alice.getByText('Google Calendar disconnected').waitFor({ timeout: 20000 });
+    await gsA2.getByRole('button', { name: 'Connect Google Calendar' }).waitFor();
+    await alice.keyboard.press('Escape');
+    await alice.locator('.planner .pl-ev.c-google').first().waitFor({ state: 'detached', timeout: 10000 });
+    await alice.getByRole('button', { name: 'Close planner' }).click();
+  }
+
   step('Planner 2 · After a shared plan: “How was it?” — stars go to the Scrapbook');
   {
     const room = stRoom; // Alice and Bob's chat

@@ -234,6 +234,16 @@ service cloud.firestore {
         allow update: if signedIn() && me() == uid && sessionOk() && validListData(incoming())
           && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt;
       }
+      // Google Calendar: the server writes the state; I can only change my choices.
+      // (My Google tokens live in gcalUsers/{uid}, which no phone can read or write.)
+      match /gcal/{gdoc} {
+        allow read: if signedIn() && me() == uid;
+        allow update: if signedIn() && me() == uid && sessionOk() && gdoc == 'state'
+          && changedKeys().hasOnly(['show', 'copy', 'shareBusy'])
+          && incoming().get('copy', true) is bool && incoming().get('shareBusy', true) is bool
+          && incoming().get('show', []) is list && incoming().get('show', []).size() <= 10;
+        allow create, delete: if false;
+      }
       // Private to me: the secret key of my calendar subscription link (the server checks it).
       match /private/{pdoc} {
         allow read, delete: if signedIn() && me() == uid;

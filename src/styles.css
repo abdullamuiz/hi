@@ -1661,6 +1661,9 @@ div.tod-card { opacity: .55; }
 .c-sage { --c: var(--pl-sage); --cb: var(--pl-sage-bg); }
 .c-plum { --c: var(--pl-plum); --cb: var(--pl-plum-bg); }
 .c-none { --c: var(--line-2); --cb: var(--soft); }
+/* Google Calendar events: a quiet slate, dashed edge (read-only, only on my phone). */
+.c-google { --c: var(--pl-google); --cb: var(--pl-google-bg); }
+.pl-ev.c-google { border-left-style: dashed; }
 
 /* Chats: button, Today card, row chips */
 .pl-open-btn {
@@ -1942,3 +1945,13 @@ div.tod-card { opacity: .55; }
 .pl-stars button { border: none; background: none; color: inherit; font-size: 26px; line-height: 1; padding: 4px 3px; min-width: 36px; min-height: 36px; opacity: .55; }
 .pl-stars button.on { opacity: 1; color: #F2B33D; }
 .pl-detail .pl-memory { background: var(--soft); border: 1px solid var(--hair); border-radius: 14px; padding: 10px 12px; color: var(--ink); }
+
+/* Planner settings → Google Calendar */
+:root { --pl-google: #6B7A90; --pl-google-bg: #ECEFF4; }
+:root[data-mode="dark"] { --pl-google: #A9B6C9; --pl-google-bg: #36404F; }
+.gcal .btn-primary { margin-top: 4px; }
+.gcal-on { font-weight: 600; color: var(--pl-sage); }
+.gcal .field-label.small { font-size: 13px; margin-top: 6px; }
+.gcal-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--pl-google); margin: 0 2px; flex: none; }
+.gcal-confirm { display: flex; flex-direction: column; gap: 6px; }
+.gcal a.btn-ghost, .pl-actions a.btn-ghost { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
