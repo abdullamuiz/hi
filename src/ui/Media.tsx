@@ -18,9 +18,9 @@ import { BackIcon } from './icons';
 // ------------------------------------------------------------------ the header switch
 
 /** 🎬 🎵 in the chat header. The 🎬 badge is "Want to watch" (from the room, no extra listener). */
-export function MediaSwitch({ want, active, onOpen }: { want: number; active?: MediaKind | null; onOpen(k: MediaKind): void }) {
+export function MediaSwitch({ want, active, onOpen, onPlanner }: { want: number; active?: MediaKind | 'plan' | null; onOpen(k: MediaKind): void; onPlanner?(): void }) {
   return (
-    <div class="media-switch" role="group" aria-label="Watch list and Music">
+    <div class="media-switch" role="group" aria-label={onPlanner ? 'Watch list, Music and Planner' : 'Watch list and Music'}>
       <button type="button" class={active === 'watch' ? 'on' : ''} aria-pressed={active === 'watch'} onClick={() => onOpen('watch')}
         aria-label={`Watch list${want ? `, ${want} to watch` : ''}`}>
         <span aria-hidden="true">🎬</span>
@@ -29,6 +29,11 @@ export function MediaSwitch({ want, active, onOpen }: { want: number; active?: M
       <button type="button" class={active === 'music' ? 'on' : ''} aria-pressed={active === 'music'} onClick={() => onOpen('music')} aria-label="Music">
         <span aria-hidden="true">🎵</span>
       </button>
+      {onPlanner && (
+        <button type="button" class={active === 'plan' ? 'on' : ''} aria-pressed={active === 'plan'} onClick={onPlanner} aria-label="Planner">
+          <span aria-hidden="true">📅</span>
+        </button>
+      )}
     </div>
   );
 }
@@ -36,6 +41,7 @@ export function MediaSwitch({ want, active, onOpen }: { want: number; active?: M
 // ------------------------------------------------------------------ the panel
 
 interface PanelProps {
+  onPlanner?(): void;
   room: Room;
   me: Person;
   partner: Person;
@@ -48,7 +54,7 @@ interface PanelProps {
   onCountdown(item: MediaItem): void;
 }
 
-export function MediaPanel({ room, me, partner, kind, onKind, onToast, onClose, onWatchTogether, onCountdown }: PanelProps) {
+export function MediaPanel({ room, me, partner, kind, onKind, onToast, onClose, onWatchTogether, onCountdown, onPlanner }: PanelProps) {
   const [items, setItems] = useState<MediaItem[] | null>(null);
   const [filter, setFilter] = useState<WatchStatus>('want');
   const [draft, setDraft] = useState('');
@@ -118,7 +124,7 @@ export function MediaPanel({ room, me, partner, kind, onKind, onToast, onClose, 
           <div class="scrap-h1">{kind === 'watch' ? 'Watch list' : 'Music'}</div>
           <div class="scrap-h2">{self ? 'Just for you' : `with ${partner.name}`}</div>
         </div>
-        <MediaSwitch want={room.mediaWantCount} active={kind} onOpen={onKind} />
+        <MediaSwitch want={room.mediaWantCount} active={kind} onOpen={onKind} onPlanner={onPlanner} />
       </div>
 
       <div class="media-body">

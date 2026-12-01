@@ -85,6 +85,9 @@ interface ActionProps {
   onPinTop?(): void;
   pinnedTop?: boolean;
   onEdit(): void;
+  /** Planner: turn this message into a task or a plan. */
+  onMakeTask?(): void;
+  onMakePlan?(): void;
   onSelect(): void;
   onDelete(): void;
 }
@@ -114,6 +117,8 @@ export function ActionSheet(p: ActionProps) {
           <ActBtn label={p.pinnedTop ? 'Pinned to top' : 'Pin to top'} hint="Up to 3, kept above the chat" disabled={p.pinnedTop} onClick={p.onPinTop} />
         )}
         {alive && p.canPin && <ActBtn label={p.pinned ? 'In scrapbook' : 'Pin to scrapbook'} disabled={p.pinned} onClick={p.onPin} />}
+        {alive && p.onMakeTask && <ActBtn label="Make a task" hint="Add it to the planner" onClick={p.onMakeTask} />}
+        {alive && p.onMakePlan && <ActBtn label="Make a plan" hint="Pick a day and time" onClick={p.onMakePlan} />}
         {p.canEdit && <ActBtn label="Edit" hint="Up to 15 minutes after sending" onClick={p.onEdit} />}
         <ActBtn label="Select" onClick={p.onSelect} />
         <ActBtn label="Delete" danger onClick={p.onDelete} />

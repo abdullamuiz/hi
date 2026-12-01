@@ -63,6 +63,9 @@ import type { MediaKind } from '../lib/media';
 import { countdownStage, watchInviteText, watchInviteTitle } from '../lib/media';
 import { currentMode, toggledPrefs } from '../lib/themes';
 import { ArchivedSheet, TabBar, TabSheet } from './Tabs';
+import { usePlanner } from '../data/planner';
+import { startOfDay } from '../lib/planner';
+import { ChatPlannerPanel, NewSheet, PlannerCard, type NewInit, type PlanContact } from './Planner';
 import { BackIcon, BookmarkIcon, XIcon, MoodIcon, MOODS, PhotoIcon, PlusIcon, SendIcon } from './icons';
 
 type Sheet =
@@ -144,6 +147,9 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
   const [scrapOpen, setScrapOpen] = useState(false);
   // Watch list / Music panel, the watch-together view, and what's playing together.
   const [media, setMedia] = useState<MediaKind | null>(null);
+  /** 📅 panel, and "Make a task / plan" from a message. */
+  const [plannerOpen, setPlannerOpen] = useState(false);
+  const [planNew, setPlanNew] = useState<NewInit | null>(null);
   const [together, setTogether] = useState<Together | null>(null);
   const [togetherOpen, setTogetherOpen] = useState(false);
   const [togetherHidden, setTogetherHidden] = useState('');
@@ -589,6 +595,14 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
     ? { title: `Photo from ${nameOf(m.uid)}`, detail: m.text || 'No caption', messageId: m.id, tabId: m.tabId || activeTab, kind: 'photo', photoPath: m.photo.path, senderId: m.uid }
     : { title: nameOf(m.uid), detail: snip(m), messageId: m.id, tabId: m.tabId || activeTab, kind: 'message', senderId: m.uid };
 
+  // Planner (only listens while the 📅 panel or a new-plan sheet is open).
+  const planContact: PlanContact | null = !room.self && partnerUid ? { roomId: room.id, uid: partnerUid, name: partner.name } : null;
+  const planData = usePlanner(user.uid, planContact ? [room.id] : [], startOfDay(Date.now()), plannerOpen || !!planNew);
+  const makeFrom = (m: Message, mode: 'task' | 'plan') => {
+    setSheet(null);
+    setPlanNew({ mode, roomId: planContact ? room.id : null, text: m.text || '', src: { tabId: m.tabId || activeTab, msgId: m.id }, lockRoom: true, tabId: activeTab });
+  };
+
   const turnOnPush = async () => {
     try {
       await enablePush(user.uid);
@@ -814,7 +828,8 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
           )}
         </div>
         <div class="hdr-actions">
-          <MediaSwitch want={room.mediaWantCount} onOpen={(k) => { setSheet(null); setMedia(k); }} />
+          <MediaSwitch want={room.mediaWantCount} onOpen={(k) => { setSheet(null); setMedia(k); }}
+            onPlanner={() => { setSheet(null); setPlannerOpen(true); }} />
           <button type="button" class="icon-btn" onClick={() => { setSheet(null); setScrapOpen(true); }} aria-label="Open scrapbook">
             <BookmarkIcon />
             {pins.length > 0 && <span class="badge">{pins.length}</span>}
@@ -957,6 +972,11 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
                 onUnreact={(r) => removeVoiceReaction(room.id, m, r).catch((e) => flash(e.message))}
               />
             </>);
+          } else if (m.kind === 'plan' && (m.planId || m.taskId)) {
+            body = (
+              <PlannerCard roomId={room.id} planId={m.planId} taskId={m.taskId} mine={mine} me={user.uid} them={partner.name} themUid={partnerUid}
+                theirTz={members[partnerUid]?.tz || null} fallback={m.text} onToast={flash} onOpen={() => setPlannerOpen(true)} />
+            );
           } else if (m.kind === 'drop' && m.dropId) {
             const dropId = m.dropId;
             body = (
@@ -1150,8 +1170,24 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
       {media && (
         <MediaPanel room={room} me={me} partner={partner} kind={media} onKind={setMedia} onToast={flash}
           onClose={() => setMedia(null)}
+          onPlanner={() => { setMedia(null); setPlannerOpen(true); }}
           onWatchTogether={(item) => watchTogetherOn(item)}
           onCountdown={(item) => startCountdown(room.id, user.uid, item).catch((e) => flash(e.message))} />
+      )}
+      {plannerOpen && (
+        <ChatPlannerPanel me={user.uid} contact={planContact} self={!!room.self} data={planData} tabId={activeTab} onToast={flash}
+          onClose={() => setPlannerOpen(false)}
+          onJump={(src) => { setPlannerOpen(false); setTimeout(() => openPinnedMessage(src.tabId, src.msgId), 120); }}
+          header={<MediaSwitch want={room.mediaWantCount} active="plan" onOpen={(k) => { setPlannerOpen(false); setMedia(k); }} onPlanner={() => {}} />} />
+      )}
+      {planNew && (
+        <div class="sheet-wrap pl-sheet-top">
+          <button type="button" class="scrim" onClick={() => setPlanNew(null)} aria-label="Close" />
+          <div class="sheet" role="dialog" aria-modal="true" aria-label="New">
+            <NewSheet me={user.uid} contacts={planContact ? [planContact] : []} plans={planData.plans} init={planNew}
+              onDone={(msg) => { setPlanNew(null); if (msg) flash(msg); }} />
+          </div>
+        </div>
       )}
       {togetherOpen && together?.kind === 'video' && (
         <TogetherView roomId={room.id} me={me} partner={partner} together={together} onToast={flash}
@@ -1304,6 +1340,8 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
                   onPinTop={m.kind !== 'system' && !left ? () => pinTop(m) : undefined}
                   pinnedTop={topPins.some((x) => x.msgId === m.id)}
                   onEdit={() => startEdit(m)}
+                  onMakeTask={!left && (m.kind === 'text' || m.kind === 'link') ? () => makeFrom(m, 'task') : undefined}
+                  onMakePlan={!left && (m.kind === 'text' || m.kind === 'link') ? () => makeFrom(m, 'plan') : undefined}
                   onSelect={() => { setSheet(null); setSelected(new Set([m.id])); }}
                   onDelete={() => setSheet({ kind: 'delete', ids: [m.id] })}
                 />

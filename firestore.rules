@@ -71,6 +71,41 @@ service cloud.firestore {
     // Reaction codes (the six quick reactions). Codes, not emoji, so rules can name them.
     function reactionCodes() { return ['heart', 'laugh', 'wow', 'sad', 'up', 'fire']; }
 
+    // ---------------------------------------------------------------- planner (shared shapes)
+    // A plan (event) or task, personal (users/{uid}/…) or shared in a chat (rooms/{id}/…).
+    function optInt(v) { return v == null || v is int; }
+    function validSrc(v) {
+      return v == null || (v is map && v.keys().hasOnly(['tabId', 'msgId']) && str(v.tabId, 1, 40) && str(v.msgId, 1, 64));
+    }
+    function validPlanData(d) {
+      return d.keys().hasOnly(['title', 'emoji', 'kind', 'startMs', 'endMs', 'allDay', 'tz', 'repeat', 'place', 'note',
+                               'mediaItemId', 'rsvp', 'remind', 'remindAtMs', 'untilMs', 'createdBy', 'createdAt', 'src',
+                               'options', 'votes', 'updatedAt', 'updatedBy'])
+        && str(d.title, 1, 120) && str(d.emoji, 0, 16) && d.kind in ['plan', 'movie']
+        && d.startMs is int && optInt(d.endMs) && (d.endMs == null || d.endMs >= d.startMs)
+        && d.allDay is bool && str(d.tz, 1, 64)
+        && d.repeat in [null, 'daily', 'weekly', 'monthly', 'yearly']
+        && str(d.place, 0, 200) && str(d.note, 0, 1000)
+        && (d.mediaItemId == null || str(d.mediaItemId, 1, 64))
+        && d.rsvp is map && d.rsvp.size() <= 2
+        && d.remind in [null, 10, 60, 1440] && optInt(d.remindAtMs) && d.untilMs is int
+        && validSrc(d.src)
+        && (d.options == null || (d.options is list && d.options.size() >= 1 && d.options.size() <= 3))
+        && d.votes is map && d.votes.size() <= 2
+        && d.updatedBy == me() && d.updatedAt == request.time;
+    }
+    function validTaskData(d) {
+      return d.keys().hasOnly(['title', 'dueMs', 'dueTime', 'assignee', 'createdBy', 'createdAt', 'done', 'doneAt', 'doneBy',
+                               'steps', 'planId', 'src', 'snoozedFrom', 'nudgedAt', 'closedAtMs', 'updatedAt', 'updatedBy'])
+        && str(d.title, 1, 200) && optInt(d.dueMs) && d.dueTime is bool && str(d.assignee, 1, 128)
+        && d.done is bool && optInt(d.doneAt) && (d.doneBy == null || str(d.doneBy, 1, 128))
+        && d.steps is list && d.steps.size() <= 20
+        && (d.planId == null || str(d.planId, 1, 64)) && validSrc(d.src) && optInt(d.snoozedFrom)
+        && (d.nudgedAt == null || d.nudgedAt is timestamp) && d.closedAtMs is int
+        && d.updatedBy == me() && d.updatedAt == request.time;
+    }
+    function docIdOk(id) { return id.matches('^[A-Za-z0-9_-]{1,64}$'); }
+
     // ---------------------------------------------------------------- users
     match /users/{uid} {
       function mine() { return signedIn() && me() == uid; }
@@ -163,6 +198,23 @@ service cloud.firestore {
           && incoming().get('memories', true) is bool
           && (incoming().get('mutedUntil', null) == null || incoming().mutedUntil is timestamp)
           && incoming().updatedAt == request.time;
+      }
+
+      // My own planner: plans and tasks only I can see.
+      match /plans/{pid} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create: if signedIn() && me() == uid && sessionOk() && docIdOk(pid) && validPlanData(incoming())
+          && incoming().createdBy == me() && incoming().createdAt == request.time;
+        allow update: if signedIn() && me() == uid && sessionOk() && validPlanData(incoming())
+          && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt;
+      }
+      match /tasks/{tid} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create: if signedIn() && me() == uid && sessionOk() && docIdOk(tid) && validTaskData(incoming())
+          && incoming().createdBy == me() && incoming().assignee == me() && incoming().createdAt == request.time;
+        allow update: if signedIn() && me() == uid && sessionOk() && validTaskData(incoming())
+          && incoming().assignee == me()
+          && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt;
       }
 
       // People I blocked. They can't join my chats (checked on join below).
@@ -470,7 +522,8 @@ service cloud.firestore {
         allow read: if isMember(roomId);
         allow create, update: if isMemberAfter(roomId)
           && me() == uid
-          && onlyKeys(['uid', 'name', 'photoURL', 'mood', 'lastSeen', 'typingUntil', 'typingTab', 'lastRead'])
+          && onlyKeys(['uid', 'name', 'photoURL', 'mood', 'lastSeen', 'typingUntil', 'typingTab', 'lastRead', 'tz'])
+          && str(incoming().get('tz', 'UTC'), 1, 64)
           && incoming().uid == uid
           // Optional fields: read with get() — touching a missing field is a rules error.
           && str(incoming().get('name', ''), 0, 80)
@@ -621,6 +674,20 @@ service cloud.firestore {
               && getAfter(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId)).data.createdBy == me();
           }
 
+          // A planner card: a shared plan or task I just made (created in the same batch).
+          function planDoc(c, id) { return /databases/$(database)/documents/rooms/$(roomId)/$(c)/$(id); }
+          function validCard() {
+            return incoming().kind == 'plan'
+              && str(incoming().text, 1, 200)
+              && onlyKeys(['uid', 'kind', 'text', 'planId', 'taskId', 'expiresAt', 'createdAt'])
+              && (
+                (incoming().keys().hasAll(['planId']) && !incoming().keys().hasAny(['taskId'])
+                  && str(incoming().planId, 1, 64) && getAfter(planDoc('plans', incoming().planId)).data.createdBy == me())
+                || (incoming().keys().hasAll(['taskId']) && !incoming().keys().hasAny(['planId'])
+                  && str(incoming().taskId, 1, 64) && getAfter(planDoc('tasks', incoming().taskId)).data.createdBy == me())
+              );
+          }
+
           // Disappearing tab: a new message must carry its expiry, matching the tab's
           // setting (as it is after this write) within an hour either way for clock drift.
           // Otherwise it must not have one.
@@ -682,10 +749,10 @@ service cloud.firestore {
           // Delete for everyone: the sender only; content cleared, deleted = true.
           function isDeleteForEveryone() {
             return mine() && alive()
-              && changedKeys().hasOnly(['deleted', 'text', 'link', 'photo', 'voice', 'dropId', 'replyTo', 'replyToNote', 'reactions', 'phraseReactions', 'voiceReactions', 'playedBy', 'editedAt', 'effect', 'viewLimit', 'viewCount'])
+              && changedKeys().hasOnly(['deleted', 'text', 'link', 'photo', 'voice', 'dropId', 'planId', 'taskId', 'replyTo', 'replyToNote', 'reactions', 'phraseReactions', 'voiceReactions', 'playedBy', 'editedAt', 'effect', 'viewLimit', 'viewCount'])
               && incoming().deleted == true
               && incoming().text == ''
-              && !incoming().keys().hasAny(['link', 'photo', 'voice', 'dropId', 'replyTo', 'replyToNote', 'reactions', 'phraseReactions', 'voiceReactions', 'playedBy', 'editedAt', 'effect', 'viewLimit', 'viewCount']);
+              && !incoming().keys().hasAny(['link', 'photo', 'voice', 'dropId', 'planId', 'taskId', 'replyTo', 'replyToNote', 'reactions', 'phraseReactions', 'voiceReactions', 'playedBy', 'editedAt', 'effect', 'viewLimit', 'viewCount']);
           }
           // Quick reactions: { code: [uid] }. Only my own uid may appear or disappear.
           function rxSame(k) {
@@ -774,7 +841,7 @@ service cloud.firestore {
             && validReply()
             && validFlags()
             && validExpiry()
-            && (validText() || validLink() || validPhoto() || validVoice() || validDrop() || validSystem());
+            && (validText() || validLink() || validPhoto() || validVoice() || validDrop() || validCard() || validSystem());
           // Link previews are filled in by a Cloud Function (Admin SDK bypasses rules).
           // Thread tile: a new reply bumps the root's summary in the same write.
           function replyPath(id) {
@@ -951,6 +1018,50 @@ service cloud.firestore {
             && (!(me() in incoming().reactions) || str(incoming().reactions[me()], 1, 16)))
         );
         allow delete: if isMember(roomId) && resource.data.addedBy == me();
+      }
+
+      // -------------------------------------------------------- planner (shared)
+      // rooms/{id}/plans/{planId}: either of you edits it; your own RSVP and votes only.
+      match /plans/{pid} {
+        function onlyMine(field) {
+          return incoming()[field].diff(resource.data[field]).affectedKeys().hasOnly([me()]);
+        }
+        function rsvpOk() {
+          return !(me() in incoming().rsvp) || incoming().rsvp[me()] in ['in', 'maybe', 'out'];
+        }
+        allow read: if isMember(roomId);
+        allow create: if isMember(roomId) && roomData(roomId).get('left', null) == null
+          && docIdOk(pid) && validPlanData(incoming())
+          && incoming().createdBy == me() && incoming().createdAt == request.time
+          && incoming().rsvp.keys().hasOnly([me()]) && rsvpOk()
+          && incoming().votes.keys().hasOnly([me()]);
+        allow update: if isMember(roomId) && validPlanData(incoming())
+          && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt
+          && onlyMine('rsvp') && rsvpOk()
+          // Votes: your own, or (once you both agree) cleared together with the options.
+          && (onlyMine('votes') || (incoming().options == null && incoming().votes.size() == 0));
+        allow delete: if isMember(roomId);
+      }
+      // rooms/{id}/tasks/{taskId}: assign to either of you or both. The one who assigned it can
+      // nudge the other, at most once a day.
+      match /tasks/{tid} {
+        function assigneeOk() { return incoming().assignee == 'both' || incoming().assignee in roomData(roomId).members; }
+        function isNudge() {
+          let n = resource.data.get('nudgedAt', null);
+          return changedKeys().hasOnly(['nudgedAt', 'updatedAt', 'updatedBy'])
+            && resource.data.createdBy == me() && resource.data.assignee != me() && resource.data.done == false
+            && incoming().nudgedAt == request.time
+            && (n == null || request.time > n + duration.value(24, 'h'));
+        }
+        allow read: if isMember(roomId);
+        allow create: if isMember(roomId) && roomData(roomId).get('left', null) == null
+          && docIdOk(tid) && validTaskData(incoming()) && assigneeOk()
+          && incoming().createdBy == me() && incoming().createdAt == request.time
+          && incoming().nudgedAt == null && incoming().done == false;
+        allow update: if isMember(roomId) && validTaskData(incoming()) && assigneeOk()
+          && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt
+          && (isNudge() || !changedKeys().hasAny(['nudgedAt']));
+        allow delete: if isMember(roomId);
       }
 
       // rooms/{id}/together/now: what you're watching together (YouTube sync) or a 3-2-1.

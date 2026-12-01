@@ -180,6 +180,15 @@ export async function createDrop(
 }
 
 /**
+ * A planner card (a shared plan or task) in the chat, written in the caller's batch, which
+ * also creates the plan or task itself (rules check it's mine). Commits unless told not to.
+ */
+export async function addCardMessage(b: WriteBatch, roomId: string, tabId: string, uid: string, ref: { planId: string } | { taskId: string }, text: string, commitNow = true) {
+  const mark = addMessage(b, roomId, tabId, newId(roomId, tabId), { uid, kind: 'plan', text, ...ref }, snippetOf({ kind: 'plan', text }));
+  if (commitNow) await commit(b, mark);
+}
+
+/**
  * Turns disappearing messages on (for `hours`) or off for a tab, and posts the
  * "X turned on disappearing messages" line, in one batch (rules require both together).
  */
@@ -226,6 +235,7 @@ export async function deleteForEveryone(roomId: string, m: Message, last: LastMe
     reactions: deleteField(), phraseReactions: deleteField(), editedAt: deleteField(),
     ...(m.effect ? { effect: deleteField() } : {}),
     ...(m.kind === 'voice' ? { voice: deleteField(), voiceReactions: deleteField(), playedBy: deleteField() } : {}),
+    ...(m.kind === 'plan' ? { planId: deleteField(), taskId: deleteField() } : {}),
   });
   fixPreview(b, roomId, last, m, 'Message deleted');
   await b.commit();

@@ -49,6 +49,7 @@ export function notificationBody(m: MsgLike): string {
       return cut(text ? `Photo: ${text}` : 'Sent a photo');
     case 'voice': return '🎤 Voice note';
     case 'drop': return `Dropped ${DROP_TITLES[m.dropType || ''] || 'a Drop'} — your move`;
+    case 'plan': return cut(text || '📅 New plan');
     default: return 'New message';
   }
 }

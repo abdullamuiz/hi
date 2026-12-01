@@ -1,3 +1,4 @@
+import { requestPlanner } from './lib/jump';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { getRedirectResult, onAuthStateChanged, type User } from 'firebase/auth';
 import { auth } from './firebase';
@@ -176,6 +177,11 @@ function Screen() {
     if (!sw) return;
     const onMsg = (e: MessageEvent) => {
       if (e.data?.type === 'open-device' && typeof e.data.device === 'string') { openDevices(e.data.device); return; }
+      if (e.data?.type === 'open-planner') {
+        requestPlanner();
+        if (history.state?.hiChat) history.back(); else setOpenId(null);
+        return;
+      }
       if (e.data?.type === 'open-invite' && typeof e.data.room === 'string') {
         setInviteFocus(e.data.room);
         if (history.state?.hiChat) history.back(); else setOpenId(null);
@@ -198,8 +204,10 @@ function Screen() {
     const p = new URLSearchParams(location.search);
     const fromUrl = p.get('room');
     const invite = p.get('invite');
-    if (p.has('room') || p.has('tab') || invite) history.replaceState(history.state, '', location.pathname);
+    if (p.has('room') || p.has('tab') || invite || p.has('planner')) history.replaceState(history.state, '', location.pathname);
     if (join) return;
+    // From a planner notification: the chat list opens the planner.
+    if (p.has('planner')) { requestPlanner(); return; }
     // From an invite notification: stay on the chat list, where the invite is waiting.
     if (invite) { setInviteFocus(invite); return; }
     let target: string | null = null;

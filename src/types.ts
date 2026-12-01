@@ -88,6 +88,8 @@ export interface Member {
   typingTab: string | null;
   /** Per-tab "read up to" times, for unread counts. */
   lastRead: Record<string, Timestamp>;
+  /** Their device's time zone (planner shows both times when it differs). */
+  tz?: string | null;
 }
 
 /** rooms/{roomId}/tabs/{tabId} — a parallel conversation inside the room. */
@@ -134,7 +136,7 @@ export interface Message {
   id: string;
   tabId: string;
   uid: string;
-  kind: 'text' | 'link' | 'photo' | 'voice' | 'drop' | 'system';
+  kind: 'text' | 'link' | 'photo' | 'voice' | 'drop' | 'plan' | 'system';
   text: string;
   /** kind 'system': what happened ("disappearing" = the tab's setting changed). */
   system?: 'disappearing';
@@ -150,6 +152,9 @@ export interface Message {
   /** Voice notes: reactions dropped at a moment in the audio. */
   voiceReactions?: VoiceReaction[];
   dropId?: string;
+  /** kind 'plan': a shared plan or task card. */
+  planId?: string;
+  taskId?: string;
   createdAt: Timestamp | null;
   /** Reply-quote of an earlier message. */
   replyTo?: ReplyRef;

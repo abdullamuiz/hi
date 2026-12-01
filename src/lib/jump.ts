@@ -13,3 +13,10 @@ export function takeJump(roomId: string): Jump | null {
   pending = null;
   return j;
 }
+
+// "Open the planner" (from a planner notification): the chat list takes it once.
+let plannerWanted = false;
+const plannerListeners = new Set<() => void>();
+export const requestPlanner = () => { plannerWanted = true; plannerListeners.forEach((f) => f()); };
+export const takePlanner = () => { const w = plannerWanted; plannerWanted = false; return w; };
+export function onPlannerRequest(f: () => void) { plannerListeners.add(f); return () => { plannerListeners.delete(f); }; }

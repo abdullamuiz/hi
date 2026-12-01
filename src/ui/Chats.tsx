@@ -23,9 +23,13 @@ import { usePullToRefresh } from './PullToRefresh';
 import { ModeToggle } from './ModeToggle';
 import { Logo, MoodIcon, MOODS, PlusIcon, SearchIcon, SettingsIcon } from './icons';
 import { SearchSheet } from './Search';
-import { requestJump } from '../lib/jump';
+import { onPlannerRequest, requestJump, takePlanner } from '../lib/jump';
 import { InstallBanner } from './Install';
 import { myMoves, roomThreadsSeen, threadDot } from '../lib/moves';
+import { ensurePlannerSettings, usePlanner, type PlannerSettings } from '../data/planner';
+import { watchProfile } from '../data/profile';
+import { addDays, expand, isForMe, nextOf, startOfDay, timeOf, todaySummary, colourOf, type Plan, type Task } from '../lib/planner';
+import { PlannerScreen, useNow, type PlanContact } from './Planner';
 
 interface Props {
   user: User;
@@ -108,6 +112,21 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
   };
 
   const reads = useMyReads(user.uid);
+
+  // ---- planner: my plans + every chat's shared ones (small, filtered listeners)
+  const [planner, setPlanner] = useState(() => takePlanner());
+  useEffect(() => onPlannerRequest(() => { if (takePlanner()) setPlanner(true); }), []);
+  const [planFrom, setPlanFrom] = useState(() => startOfDay(Date.now()));
+  const [plannerSettings, setPlannerSettings] = useState<PlannerSettings | null>(null);
+  useEffect(() => { ensurePlannerSettings(user.uid).then(setPlannerSettings).catch(() => {}); }, [user.uid]);
+  const names = usePartnerNames(partners.map((p) => p.uid));
+  const planContacts: PlanContact[] = useMemo(() => partners.map((p) => ({
+    roomId: p.roomId, uid: p.uid, name: displayName(contacts[p.uid]?.nickname, names[p.uid], '', 'Friend'),
+  })), [partners, names, contacts]);
+  const plan = usePlanner(user.uid, partners.map((p) => p.roomId), planFrom);
+  const nowMin = useNow();
+  const chips = useMemo(() => rowChips(plan.plans, plan.tasks, user.uid, nowMin), [plan.plans, plan.tasks, user.uid, nowMin]);
+
   const managed = sheet?.kind === 'invite' ? rooms.find((r) => r.id === sheet.roomId) : undefined;
 
   return (
@@ -119,6 +138,7 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
           <button type="button" class="icon-btn me-btn" onClick={() => setSheet({ kind: 'profile' })} aria-label="Your profile">
             <Avatar profile={profile} name={profile?.name || user.displayName || user.email || '?'} size={34} />
           </button>
+          <button type="button" class="pl-open-btn" onClick={() => setPlanner(true)} aria-label="Open your planner">📅 <span>Planner</span></button>
           <ModeToggle uid={user.uid} />
           {rooms.length > 0 && (
             <button type="button" class="icon-btn" onClick={() => setSheet({ kind: 'search' })} aria-label="Search all chats"><SearchIcon size={20} /></button>
@@ -141,6 +161,8 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
             onMine={() => setSheet({ kind: 'note' })}
             onTheirs={(roomId, name, note) => setSheet({ kind: 'note-reply', roomId, name, note })}
           />
+
+          {plan.ready && <TodayCard plans={plan.plans} tasks={plan.tasks} me={user.uid} now={nowMin} nameOf={(r) => planContacts.find((c) => c.roomId === r)?.name || ''} onOpen={() => setPlanner(true)} />}
 
           {invites.map((r) => {
             const existing = partnerOf.get(r.owner);
@@ -171,7 +193,7 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
           {sorted.length > 0 && (
             <ul class="chat-list" aria-label="Your chats">
               {sorted.map((r) => (
-                <ChatRow key={r.id} room={r} me={user.uid} contacts={contacts} reads={reads}
+                <ChatRow key={r.id} room={r} me={user.uid} contacts={contacts} reads={reads} chips={chips.get(r.id)}
                   onOpen={() => onOpen(r.id)} onInvite={() => setSheet({ kind: 'invite', roomId: r.id })}
                   onMute={(uid, name) => setSheet({ kind: 'mute', uid, name })} />
               ))}
@@ -243,8 +265,82 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
           )}
         </SheetFrame>
       )}
+      {planner && (
+        <PlannerScreen me={user.uid} contacts={planContacts} data={plan} settings={plannerSettings}
+          onRange={(ms) => setPlanFrom((cur) => (ms < cur ? ms : cur))}
+          onClose={() => { setPlanner(false); setPlanFrom(startOfDay(Date.now())); }}
+          onToast={flash}
+          onOpenChat={(roomId, src) => {
+            if (src) requestJump({ roomId, tabId: src.tabId, msgId: src.msgId, atMs: 0 });
+            setPlanner(false);
+            onOpen(roomId);
+          }} />
+      )}
       {toast && <div class="toast" role="status">{toast}</div>}
     </div>
+  );
+}
+
+/** Profile names of the people I chat with (for the planner). */
+function usePartnerNames(uids: string[]): Record<string, string> {
+  const [names, setNames] = useState<Record<string, string>>({});
+  const key = uids.join(',');
+  useEffect(() => {
+    const offs = uids.map((u) => watchProfile(u, (p) => setNames((cur) => (cur[u] === (p?.name || '') ? cur : { ...cur, [u]: p?.name || '' }))));
+    return () => offs.forEach((o) => o());
+  }, [key]);
+  return names;
+}
+
+interface RowChips { next: number | null; forMe: number }
+
+/** "📅 Fri" (next shared plan within a week) and "✅ 1 for you" (open tasks for me) per chat. */
+function rowChips(plans: Plan[], tasks: Task[], me: string, now: number): Map<string, RowChips> {
+  const out = new Map<string, RowChips>();
+  const get = (r: string) => out.get(r) || { next: null, forMe: 0 };
+  const horizon = addDays(startOfDay(now), 7);
+  for (const p of plans) {
+    if (!p.roomId) continue;
+    const n = nextOf(p, now);
+    if (n == null || n >= horizon) continue;
+    const c = get(p.roomId);
+    if (c.next == null || n < c.next) out.set(p.roomId, { ...c, next: n });
+  }
+  for (const t of tasks) {
+    if (!t.roomId || t.done || !isForMe(t, me)) continue;
+    const c = get(t.roomId);
+    out.set(t.roomId, { ...c, forMe: c.forMe + 1 });
+  }
+  return out;
+}
+
+function chipDay(ms: number, now: number) {
+  const d = startOfDay(ms);
+  const t = startOfDay(now);
+  if (d === t) return 'Today';
+  if (d === addDays(t, 1)) return 'Tmrw';
+  return new Date(ms).toLocaleDateString(undefined, { weekday: 'short' });
+}
+
+/** Top of the chat list: what's on today. */
+function TodayCard({ plans, tasks, me, now, nameOf, onOpen }: { plans: Plan[]; tasks: Task[]; me: string; now: number; nameOf(r: string | null): string; onOpen(): void }) {
+  const t0 = startOfDay(now);
+  const occ = useMemo(() => expand(plans, t0, addDays(t0, 1)), [plans, t0]);
+  const s = todaySummary(occ, tasks, me, now);
+  const label = new Date(now).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  const empty = !s.plans.length && !s.due;
+  return (
+    <button type="button" class={`today-card${empty ? ' empty' : ''}`} onClick={onOpen} aria-label={`Today: ${s.plans.length} plans, ${s.due} tasks due. Open planner`}>
+      <span class="today-top"><b>Today · {label}</b><span class="today-open">Open ›</span></span>
+      {empty && <span class="today-line">Nothing planned. Tap to plan something.</span>}
+      {s.plans.slice(0, 3).map((o) => (
+        <span class="today-line" key={o.plan.id + o.startMs}>
+          <i class={`c-${colourOf(o.plan.roomId)}`} />{o.plan.allDay ? 'All day' : timeOf(o.startMs)} {o.plan.title}{o.plan.roomId ? ` · ${nameOf(o.plan.roomId)}` : ''}
+        </span>
+      ))}
+      {s.plans.length > 3 && <span class="today-line"><i class="c-none" />+{s.plans.length - 3} more</span>}
+      {s.due > 0 && <span class="today-line"><i class="c-plum" />{s.due} {s.due === 1 ? 'task' : 'tasks'} due{s.fromThem ? ` · ${s.fromThem} from ${s.fromThem === 1 ? 'a friend' : 'friends'}` : ''}</span>}
+    </button>
   );
 }
 
@@ -314,6 +410,7 @@ interface RowProps {
   onOpen(): void;
   onInvite(): void;
   onMute(uid: string, name: string): void;
+  chips?: RowChips;
 }
 
 function ChatRow(props: RowProps) {
@@ -344,7 +441,7 @@ function SelfRow({ room, me, onOpen }: RowProps) {
   );
 }
 
-function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute }: RowProps) {
+function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute, chips }: RowProps) {
   const [members, setMembers] = useState<Record<string, Member>>({});
   useEffect(() => watchMembers(room.id, setMembers, () => {}), [room.id]);
   const partnerUid = room.members.find((u) => u !== me) || (room.left && room.left !== me ? room.left : '');
@@ -390,6 +487,8 @@ function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute }: Row
             <span class={`chat-sub${unread ? ' unread' : ''}${typing ? ' typing' : ''}`}>{sub}</span>
             {thread && <span class="row-thread" title="New reply in a thread">💬</span>}
             {moves > 0 && <span class="move-chip">Your move{moves > 1 ? ` · ${moves}` : ''}</span>}
+            {!room.left && chips?.next != null && <span class={`plan-chip c-${colourOf(room.id)}`}>📅 {chipDay(chips.next, Date.now())}</span>}
+            {!room.left && !!chips?.forMe && <span class="plan-chip c-plum">✅ {chips.forMe} for you</span>}
           </span>
         </span>
         {unread && <span class="chat-dot" aria-hidden="true" />}

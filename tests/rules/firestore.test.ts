@@ -1449,3 +1449,90 @@ describe('media: Watch list, Music and watching together', () => {
     await assertSucceeds(deleteDoc(now(bob())));
   });
 });
+
+describe('planner', () => {
+  const planData = (uid: string, extra: Record<string, unknown> = {}) => ({
+    title: 'Movie night', emoji: '🎬', kind: 'movie', startMs: 1_800_000_000_000, endMs: null, allDay: false, tz: 'Indian/Maldives',
+    repeat: null, place: '', note: '', mediaItemId: null, rsvp: { [uid]: 'in' }, remind: 60, remindAtMs: 1_799_996_400_000,
+    untilMs: 1_800_000_000_000, createdBy: uid, createdAt: serverTimestamp(), src: null, options: null, votes: {},
+    updatedAt: serverTimestamp(), updatedBy: uid, ...extra,
+  });
+  const taskData = (uid: string, assignee: string, extra: Record<string, unknown> = {}) => ({
+    title: 'Book tickets', dueMs: null, dueTime: false, assignee, createdBy: uid, createdAt: serverTimestamp(), done: false, doneAt: null,
+    doneBy: null, steps: [], planId: null, src: null, snoozedFrom: null, nudgedAt: null, closedAtMs: 8e15, updatedAt: serverTimestamp(),
+    updatedBy: uid, ...extra,
+  });
+  const planRef = (db: Firestore, id = 'p1') => doc(db, 'rooms', ROOM, 'plans', id);
+  const taskRef = (db: Firestore, id = 't1') => doc(db, 'rooms', ROOM, 'tasks', id);
+
+  it('keeps personal plans and tasks private', async () => {
+    await assertSucceeds(setDoc(doc(alice(), 'users', 'alice', 'plans', 'a1'), planData('alice', { rsvp: {} })));
+    await assertSucceeds(setDoc(doc(alice(), 'users', 'alice', 'tasks', 'a1'), taskData('alice', 'alice')));
+    await assertFails(getDoc(doc(bob(), 'users', 'alice', 'plans', 'a1')));
+    await assertFails(getDoc(doc(bob(), 'users', 'alice', 'tasks', 'a1')));
+    await assertFails(setDoc(doc(bob(), 'users', 'alice', 'plans', 'b1'), planData('bob')));
+    await assertFails(setDoc(doc(alice(), 'users', 'alice', 'tasks', 'a2'), taskData('alice', 'bob')));
+    await assertFails(setDoc(doc(alice(), 'users', 'alice', 'plans', 'a3'), planData('alice', { title: '' })));
+    await assertFails(setDoc(doc(alice(), 'users', 'alice', 'plans', 'a4'), planData('alice', { secret: 1 })));
+  });
+
+  it('shares plans with members only; RSVP and votes are your own', async () => {
+    await seedRoom();
+    await assertSucceeds(setDoc(planRef(alice()), planData('alice')));
+    await assertFails(setDoc(planRef(alice(), 'p2'), planData('bob')));
+    await assertFails(setDoc(planRef(eve(), 'p3'), planData('eve')));
+    await assertFails(getDoc(planRef(eve())));
+    await assertSucceeds(getDoc(planRef(bob())));
+    // Bob answers for himself, and edits the title (either of you can).
+    await assertSucceeds(updateDoc(planRef(bob()), { 'rsvp.bob': 'maybe', title: 'Movie night!', updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob()), { 'rsvp.alice': 'out', updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob()), { 'rsvp.bob': 'yes', updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob()), { createdBy: 'bob', updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob()), { title: 'x', updatedAt: serverTimestamp(), updatedBy: 'alice' }));
+    // Find a time: votes are your own; agreeing clears options and votes together.
+    await assertSucceeds(setDoc(planRef(alice(), 'v1'), planData('alice', { options: [1, 2, 3], votes: { alice: [1, 2] } })));
+    await assertSucceeds(updateDoc(planRef(bob(), 'v1'), { 'votes.bob': [2], updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob(), 'v1'), { 'votes.alice': [3], updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertSucceeds(updateDoc(planRef(bob(), 'v1'), { options: null, votes: {}, startMs: 2, untilMs: 2, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertSucceeds(deleteDoc(planRef(bob())));
+  });
+
+  it('assigns tasks to a member or both, and limits nudges to one a day', async () => {
+    await seedRoom();
+    await assertSucceeds(setDoc(taskRef(alice()), taskData('alice', 'bob')));
+    await assertSucceeds(setDoc(taskRef(alice(), 't2'), taskData('alice', 'both')));
+    await assertFails(setDoc(taskRef(alice(), 't3'), taskData('alice', 'eve')));
+    await assertFails(setDoc(taskRef(alice(), 't4'), taskData('alice', 'bob', { done: true })));
+    // Bob ticks it off.
+    await assertSucceeds(updateDoc(taskRef(bob()), { done: true, doneAt: 5, doneBy: 'bob', closedAtMs: 5, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertSucceeds(updateDoc(taskRef(bob()), { done: false, doneAt: null, doneBy: null, closedAtMs: 8e15, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    // Only the one who assigned it nudges, once.
+    await assertFails(updateDoc(taskRef(bob()), { nudgedAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertSucceeds(updateDoc(taskRef(alice()), { nudgedAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: 'alice' }));
+    await assertFails(updateDoc(taskRef(alice()), { nudgedAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: 'alice' }));
+    await assertFails(updateDoc(taskRef(alice()), { nudgedAt: null, title: 'x', updatedAt: serverTimestamp(), updatedBy: 'alice' }));
+    await assertFails(setDoc(taskRef(eve(), 't5'), taskData('eve', 'both')));
+  });
+
+  it('posts a card only for a plan or task I made in the same write', async () => {
+    await seedRoom();
+    const db = alice();
+    const b = writeBatch(db);
+    b.set(planRef(db, 'p9'), planData('alice'));
+    b.set(doc(msgs(db), 'card1'), { uid: 'alice', kind: 'plan', text: '🎬 Movie night', planId: 'p9', createdAt: serverTimestamp() });
+    await assertSucceeds(b.commit());
+    const t = writeBatch(db);
+    t.set(taskRef(db, 't9'), taskData('alice', 'bob'));
+    t.set(doc(msgs(db), 'card2'), { uid: 'alice', kind: 'plan', text: '✅ Book tickets', taskId: 't9', createdAt: serverTimestamp() });
+    await assertSucceeds(t.commit());
+    // Bob can't post a card for Alice's plan, nor a card with both ids.
+    await assertFails(setDoc(doc(msgs(bob()), 'card3'), { uid: 'bob', kind: 'plan', text: 'x', planId: 'p9', createdAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(msgs(alice()), 'card4'), { uid: 'alice', kind: 'plan', text: 'x', planId: 'p9', taskId: 't9', createdAt: serverTimestamp() }));
+  });
+
+  it('lets a member record their time zone', async () => {
+    await seedRoom();
+    await assertSucceeds(setDoc(doc(bob(), 'rooms', ROOM, 'members', 'bob'), { uid: 'bob', tz: 'Europe/London' }, { merge: true }));
+    await assertFails(setDoc(doc(bob(), 'rooms', ROOM, 'members', 'bob'), { uid: 'bob', tz: '' }, { merge: true }));
+  });
+});

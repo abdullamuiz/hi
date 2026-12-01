@@ -1,6 +1,6 @@
 /* Drops Chat service worker: offline app shell + Web Push (FCM).
  * Plain JS on purpose — no build step, no Firebase SDK, no config needed here. */
-const VERSION = 'hi-v6';
+const VERSION = 'hi-v7';
 // Photos and voice notes: cache-first, kept across app updates, capped (oldest out first).
 const MEDIA = 'hi-media-v1';
 const MEDIA_MAX = 250;
@@ -94,7 +94,7 @@ self.addEventListener('push', (e) => {
       renotify: true,
       icon: './icons/icon-192.png',
       badge: './icons/badge-96.png',
-      data: { url: d.url || './', room: d.room || '', tab: d.tab || '', invite: d.invite || '', device: d.device || '' },
+      data: { url: d.url || './', room: d.room || '', tab: d.tab || '', invite: d.invite || '', device: d.device || '', planner: d.planner || '' },
     }),
   );
 });
@@ -110,6 +110,7 @@ self.addEventListener('notificationclick', (e) => {
         if ('focus' in c) {
           if (data.device) c.postMessage({ type: 'open-device', device: data.device });
           else if (data.invite) c.postMessage({ type: 'open-invite', room: data.invite });
+          else if (data.planner) c.postMessage({ type: 'open-planner' });
           else if (data.room) c.postMessage({ type: 'open-chat', room: data.room, tab: data.tab || undefined });
           return c.focus();
         }
