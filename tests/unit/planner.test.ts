@@ -126,11 +126,11 @@ describe('repeats (wall clock)', () => {
 const plan = (p: Partial<Plan>): Plan => ({
   id: 'p', roomId: null, title: 'T', emoji: '', kind: 'plan', startMs: NOW, endMs: null, allDay: false, tz: 'UTC', repeat: null,
   place: '', note: '', mediaItemId: null, rsvp: {}, remind: null, remindAtMs: null, untilMs: NOW, createdBy: 'me', src: null,
-  options: null, votes: {}, ...p,
+  options: null, votes: {}, big: false, photoPath: null, checklist: [], ratings: {}, ...p,
 });
 const task = (t: Partial<Task>): Task => ({
   id: 't', roomId: null, title: 'T', dueMs: null, dueTime: false, assignee: 'me', createdBy: 'me', done: false, doneAt: null, doneBy: null,
-  steps: [], planId: null, src: null, snoozedFrom: null, nudgedAtMs: null, closedAtMs: OPEN, ...t,
+  steps: [], planId: null, src: null, snoozedFrom: null, nudgedAtMs: null, closedAtMs: OPEN, everyDays: null, weekdays: null, streak: 0, doneLog: [], ...t,
 });
 
 describe('plans', () => {

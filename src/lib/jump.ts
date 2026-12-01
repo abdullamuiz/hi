@@ -15,8 +15,9 @@ export function takeJump(roomId: string): Jump | null {
 }
 
 // "Open the planner" (from a planner notification): the chat list takes it once.
-let plannerWanted = false;
+// The value is what to show first: '1' (the planner) or 'review' (the week review).
+let plannerWanted: string | null = null;
 const plannerListeners = new Set<() => void>();
-export const requestPlanner = () => { plannerWanted = true; plannerListeners.forEach((f) => f()); };
-export const takePlanner = () => { const w = plannerWanted; plannerWanted = false; return w; };
+export const requestPlanner = (what = '1') => { plannerWanted = what || '1'; plannerListeners.forEach((f) => f()); };
+export const takePlanner = (): string | null => { const w = plannerWanted; plannerWanted = null; return w; };
 export function onPlannerRequest(f: () => void) { plannerListeners.add(f); return () => { plannerListeners.delete(f); }; }

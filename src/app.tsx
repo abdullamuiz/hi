@@ -149,13 +149,18 @@ function Screen() {
     remember(id);
     if (history.state?.hiChat !== id) history.pushState({ hiChat: id }, '', location.pathname);
   };
+  // "Back to chats": if going back lands on the same chat again (an entry left by an overlay
+  // that closed some other way), keep going until the chat list.
+  const leaving = useRef<string | null>(null);
   const back = () => {
-    if (history.state?.hiChat) history.back();
+    if (history.state?.hiChat) { leaving.current = history.state.hiChat; history.back(); }
     else { setOpenId(null); remember(null); }
   };
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
       if (handleOverlayPop()) return;
+      if (leaving.current && e.state?.hiChat === leaving.current) { history.back(); return; }
+      leaving.current = null;
       const id = e.state?.hiChat || null;
       setOpenId(id);
       remember(id);
@@ -178,7 +183,7 @@ function Screen() {
     const onMsg = (e: MessageEvent) => {
       if (e.data?.type === 'open-device' && typeof e.data.device === 'string') { openDevices(e.data.device); return; }
       if (e.data?.type === 'open-planner') {
-        requestPlanner();
+        requestPlanner(typeof e.data.view === 'string' ? e.data.view : '1');
         if (history.state?.hiChat) history.back(); else setOpenId(null);
         return;
       }
@@ -207,7 +212,7 @@ function Screen() {
     if (p.has('room') || p.has('tab') || invite || p.has('planner')) history.replaceState(history.state, '', location.pathname);
     if (join) return;
     // From a planner notification: the chat list opens the planner.
-    if (p.has('planner')) { requestPlanner(); return; }
+    if (p.has('planner')) { requestPlanner(p.get('planner') || '1'); return; }
     // From an invite notification: stay on the chat list, where the invite is waiting.
     if (invite) { setInviteFocus(invite); return; }
     let target: string | null = null;

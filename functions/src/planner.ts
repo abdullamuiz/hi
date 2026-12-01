@@ -70,12 +70,66 @@ export function tasksDue(tasks: TaskLike[], uid: string, nowMs: number, tz: stri
 }
 
 /** "Today: 2 plans, 3 tasks · Sam's waiting on 'Book tickets'". null on an empty day. */
-export function summaryPush(plans: number, tasks: number, waiting: { name: string; title: string } | null): { title: string; body: string } | null {
-  if (!plans && !tasks && !waiting) return null;
+export function summaryPush(plans: number, tasks: number, waiting: { name: string; title: string } | null, extra: string[] = []): { title: string; body: string } | null {
+  if (!plans && !tasks && !waiting && !extra.length) return null;
   const parts = [plans ? `${plans} ${plans === 1 ? 'plan' : 'plans'}` : '', tasks ? `${tasks} ${tasks === 1 ? 'task' : 'tasks'}` : ''].filter(Boolean);
-  const head = parts.length ? `Today: ${parts.join(', ')}` : 'Today';
+  const head = parts.length ? `Today: ${parts.join(', ')}` : '';
   const t = waiting ? (waiting.title.length > 40 ? waiting.title.slice(0, 39) + '…' : waiting.title) : '';
-  return { title: '☀️ Good morning', body: waiting ? `${head} · ${waiting.name}’s waiting on ‘${t}’` : head };
+  const first = waiting ? `${head || 'Today'} · ${waiting.name}’s waiting on ‘${t}’` : head;
+  return { title: '☀️ Good morning', body: [first, ...extra].filter(Boolean).join('\n') };
+}
+
+// ---------------------------------------------------------------- birthdays
+
+export interface Bday { m: number; d: number }
+const isLeap = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+
+/** "🎂 Maya’s birthday is next Wed. Plan something?" when it's exactly 7 days away (their local calendar). */
+export function birthdayHeadsUp(name: string, b: Bday | null | undefined, nowMs: number, tz: string, days = 7): string | null {
+  if (!b || typeof b.m !== 'number' || typeof b.d !== 'number') return null;
+  const w = wallOf(nowMs, tz);
+  const target = new Date(Date.UTC(w.y, w.mo - 1, w.d + days));
+  const y = target.getUTCFullYear();
+  const day = b.m === 2 && b.d === 29 && !isLeap(y) ? 28 : b.d;
+  if (target.getUTCMonth() + 1 !== b.m || target.getUTCDate() !== day) return null;
+  const wd = target.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+  return `🎂 ${name}’s birthday is next ${wd}. Plan something?`;
+}
+
+// ---------------------------------------------------------------- week review
+
+export interface ReviewSettings { review?: boolean; tz?: string; lastReview?: string }
+
+/** Sunday from 7 PM (for 3 hours), once a week, unless turned off. Returns the week's key. */
+export function reviewDue(s: ReviewSettings | null | undefined, nowMs: number): string | null {
+  if (!s || s.review === false) return null;
+  const tz = s.tz || 'UTC';
+  const w = wallOf(nowMs, tz);
+  const weekday = new Date(Date.UTC(w.y, w.mo - 1, w.d)).getUTCDay();
+  if (weekday !== 0 || w.h < 19 || w.h >= 22) return null;
+  const key = localDayKey(nowMs, tz);
+  return s.lastReview === key ? null : key;
+}
+
+export function weekCounts(tasks: (TaskLike & { doneLog?: number[]; doneAt?: number | null })[], uid: string, nowMs: number, tz: string): { done: number; missed: number } {
+  const [today] = dayBounds(nowMs, tz);
+  const weekAgo = today - 7 * 86_400_000;
+  let done = 0;
+  let missed = 0;
+  for (const t of tasks) {
+    const mine = t.assignee === uid || t.assignee === 'both';
+    if (!mine) continue;
+    const log = Array.isArray(t.doneLog) && t.doneLog.length ? t.doneLog : t.done && typeof t.doneAt === 'number' ? [t.doneAt] : [];
+    done += log.filter((x) => typeof x === 'number' && x >= weekAgo && x <= nowMs).length;
+    if (!t.done && t.dueMs != null && t.dueMs < today && t.dueMs >= weekAgo - 7 * 86_400_000) missed++;
+  }
+  return { done, missed };
+}
+
+export function reviewPush(done: number, missed: number, coming: number): { title: string; body: string } | null {
+  if (!done && !missed && !coming) return null;
+  const bits = [`${done} done`, missed ? `${missed} missed` : '', coming ? `${coming} coming up` : ''].filter(Boolean);
+  return { title: '🗓 Your week', body: `${bits.join(' · ')}. Tap to look back and plan ahead.` };
 }
 
 /** What a task update means for pushes. */

@@ -63,8 +63,9 @@ import type { MediaKind } from '../lib/media';
 import { countdownStage, watchInviteText, watchInviteTitle } from '../lib/media';
 import { currentMode, toggledPrefs } from '../lib/themes';
 import { ArchivedSheet, TabBar, TabSheet } from './Tabs';
-import { usePlanner } from '../data/planner';
-import { startOfDay } from '../lib/planner';
+import { usePlanner, watchBigPlans } from '../data/planner';
+import { startOfDay, type Plan } from '../lib/planner';
+import { planCountdowns } from '../lib/planextra';
 import { ChatPlannerPanel, NewSheet, PlannerCard, type NewInit, type PlanContact } from './Planner';
 import { BackIcon, BookmarkIcon, XIcon, MoodIcon, MOODS, PhotoIcon, PlusIcon, SendIcon } from './icons';
 
@@ -144,6 +145,8 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
   const [members, setMembers] = useState<Record<string, Member>>({});
   const [pins, setPins] = useState<Pin[]>([]);
   const [countdowns, setCountdowns] = useState<CountdownDrop[]>([]);
+  // ⭐ Big plans count down in the same banner.
+  const [bigPlans, setBigPlans] = useState<Plan[]>([]);
   const [scrapOpen, setScrapOpen] = useState(false);
   // Watch list / Music panel, the watch-together view, and what's playing together.
   const [media, setMedia] = useState<MediaKind | null>(null);
@@ -253,6 +256,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
       watchMembers(room.id, setMembers, (e) => console.warn('members', e)),
       watchPins(room.id, setPins, (e) => console.warn('pins', e)),
       watchCountdowns(room.id, setCountdowns, (e) => console.warn('countdowns', e)),
+      watchBigPlans(room.id, setBigPlans, (e) => console.warn('big plans', e)),
     ];
     return () => unsubs.forEach((u) => u());
   }, [room.id, user.uid]);
@@ -596,6 +600,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
     : { title: nameOf(m.uid), detail: snip(m), messageId: m.id, tabId: m.tabId || activeTab, kind: 'message', senderId: m.uid };
 
   // Planner (only listens while the 📅 panel or a new-plan sheet is open).
+  const bannerItems = useMemo(() => (bigPlans.length ? [...countdowns, ...planCountdowns(bigPlans, Date.now())] : countdowns), [countdowns, bigPlans]);
   const planContact: PlanContact | null = !room.self && partnerUid ? { roomId: room.id, uid: partnerUid, name: partner.name } : null;
   const planData = usePlanner(user.uid, planContact ? [room.id] : [], startOfDay(Date.now()), plannerOpen || !!planNew);
   const makeFrom = (m: Message, mode: 'task' | 'plan') => {
@@ -859,7 +864,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
           onUnpin={(p) => unpinFromTop(room.id, p.msgId).then(() => flash('Unpinned')).catch((e) => flash(e.message))}
           onToScrapbook={topToScrapbook} />
       )}
-      <CountdownBanner items={countdowns} onOpen={setDropPop} />
+      <CountdownBanner items={bannerItems} onOpen={(id) => { if (id.startsWith('plan:')) { setSheet(null); setPlannerOpen(true); } else setDropPop(id); }} />
       {together?.kind === 'video' && !togetherOpen && togetherHidden !== `${together.itemId}:${together.by}`
         && Date.now() - together.atMs < 3 * 3600_000 && (
         <TogetherBar together={together} me={user.uid} partnerName={partner.name}
@@ -975,7 +980,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
           } else if (m.kind === 'plan' && (m.planId || m.taskId)) {
             body = (
               <PlannerCard roomId={room.id} planId={m.planId} taskId={m.taskId} mine={mine} me={user.uid} them={partner.name} themUid={partnerUid}
-                theirTz={members[partnerUid]?.tz || null} fallback={m.text} onToast={flash} onOpen={() => setPlannerOpen(true)} />
+                theirTz={members[partnerUid]?.tz || null} fallback={m.text} msg={{ tabId: m.tabId || activeTab, msgId: m.id }} onToast={flash} onOpen={() => setPlannerOpen(true)} />
             );
           } else if (m.kind === 'drop' && m.dropId) {
             const dropId = m.dropId;

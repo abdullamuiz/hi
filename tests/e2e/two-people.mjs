@@ -1615,6 +1615,18 @@ try {
   await otd.waitFor({ state: 'detached' });
 
   step('Rewind: slides from the profile, swipe, share as an image; and the Rewind Drop');
+  if (new Date().getDate() <= 7) {
+    // Early in a month the Rewind Drop recaps last month, and every message so far is from
+    // today: give last month one message (its last day, at noon).
+    const d = new Date();
+    d.setDate(0);
+    d.setHours(12, 0, 0, 0);
+    const res = await fetch(`${ST_DB}/rooms/${stRoom}/tabs/general/messages?documentId=last-month`, {
+      method: 'POST', headers: ST_H,
+      body: JSON.stringify({ fields: { uid: { stringValue: uids[0] }, kind: { stringValue: 'text' }, text: { stringValue: 'See you next month!' }, createdAt: { timestampValue: d.toISOString() } } }),
+    });
+    assert.equal(res.status, 200);
+  }
   await alice.getByRole('button', { name: 'Bobby 🐻’s profile' }).click();
   await alice.getByRole('button', { name: 'Rewind', exact: true }).click();
   const rw = alice.getByRole('dialog', { name: /^Rewind/ });
@@ -1886,12 +1898,9 @@ try {
   for (const p of [alice, bob]) await p.evaluate(() => localStorage.removeItem('hi.fakePlayer'));
 
   step('Planner: open from Chats, quick-add a personal plan, see it in Day, Week and Month');
-  // (Watch together leaves an extra history entry, so "Back" may take two taps here.)
-  for (let i = 0; i < 4 && !(await alice.locator('.today-card').count()); i++) {
-    await alice.getByRole('button', { name: 'Back to chats' }).click().catch(() => {});
-    await alice.waitForTimeout(600);
-  }
-  await alice.locator('.today-card').waitFor();
+  // One tap, even though watch-together swapped panels (its old history entry is skipped).
+  await alice.getByRole('button', { name: 'Back to chats' }).click();
+  await alice.locator('.today-card').waitFor({ timeout: 5000 });
   await alice.getByRole('button', { name: 'Open your planner' }).click();
   const pl = alice.locator('.planner');
   await pl.waitFor();
@@ -1907,10 +1916,10 @@ try {
   await pl.locator('.pl-timeline .pl-ev', { hasText: 'Gym' }).waitFor();
   await alice.waitForTimeout(300);
   await shot(alice, 'planner-day');
-  await pl.getByRole('tab', { name: 'Week' }).click();
+  await pl.getByRole('tab', { name: 'Week', exact: true }).click();
   await pl.locator('.pl-week .pl-ev', { hasText: 'Gym' }).waitFor();
   await shot(alice, 'planner-week');
-  await pl.getByRole('tab', { name: 'Month' }).click();
+  await pl.getByRole('tab', { name: 'Month', exact: true }).click();
   await pl.locator('.pl-month .pl-ev', { hasText: 'Gym' }).waitFor();
   await shot(alice, 'planner-month');
 
@@ -1925,7 +1934,7 @@ try {
   await shot(alice, 'planner-new-movie');
   await alice.getByRole('button', { name: 'Send to Bobby 🐻' }).click();
   await alice.getByText('Sent to Bobby 🐻').waitFor();
-  await pl.getByRole('tab', { name: 'Tasks' }).click();
+  await pl.getByRole('tab', { name: 'Tasks', exact: true }).click();
   await pl.getByRole('button', { name: /^I assigned 1/ }).click();
   await pl.locator('.pl-task', { hasText: 'Book tickets' }).getByText('You → Bobby 🐻').waitFor();
   await pl.getByRole('button', { name: /^All / }).click();
@@ -1969,6 +1978,188 @@ try {
   await popcornA.getByRole("button", { name: "Tomorrow", exact: true }).waitFor();
   await alice.waitForTimeout(300);
   await shot(alice, "planner-task-from-message");
+
+  step('Planner 2 · Lists: a shared grocery list ticks off live for both');
+  await alice.getByRole('button', { name: 'Planner', exact: true }).first().click();
+  const cpA = alice.locator('.planner-panel');
+  await cpA.getByRole('button', { name: '＋ New list' }).click();
+  await alice.getByRole('button', { name: '🛒 Groceries' }).click();
+  await alice.getByRole('button', { name: 'Make the list' }).click();
+  for (const item of ['Milk', 'Eggs', 'Bread']) {
+    await alice.locator('#pl-li-add').fill(item);
+    await alice.locator('#pl-li-add').press('Enter');
+    await alice.locator('.pl-li', { hasText: item }).waitFor();
+  }
+  await bob.getByRole('button', { name: 'Planner', exact: true }).first().click();
+  const cpB = bob.locator('.planner-panel');
+  await cpB.locator('.pl-list-card', { hasText: 'Groceries' }).getByText('3 to go of 3').waitFor({ timeout: 15000 });
+  await cpB.locator('.pl-list-card', { hasText: 'Groceries' }).click();
+  await bob.getByRole('button', { name: 'Tick Milk' }).click();
+  await alice.locator('.pl-li.done', { hasText: 'Milk' }).getByText('Bobby 🐻 ✓').waitFor({ timeout: 15000 });
+  await alice.waitForTimeout(300);
+  await shot(alice, 'planner2-list');
+  await bob.keyboard.press('Escape');
+  await cpB.getByRole('button', { name: 'Close' }).first().click();
+  await alice.keyboard.press('Escape');
+
+  step('Planner 2 · Can’t decide? Spin over the list, make it a ⭐ big plan with a place: a countdown shows in the chat');
+  await alice.evaluate(() => { globalThis.__hiNoSpin = true; });
+  await cpA.getByRole('button', { name: /Can’t decide\? Spin for it/ }).click();
+  await alice.getByRole('dialog', { name: 'Can’t decide?' }).locator('.pl-list-card', { hasText: 'Groceries' }).click();
+  await alice.getByRole('status').filter({ hasText: 'The wheel says' }).waitFor();
+  await shot(alice, 'planner2-spin');
+  await alice.getByRole('button', { name: 'Make it a plan' }).click();
+  const picked = await alice.locator('#pl-what').inputValue();
+  assert.ok(['Eggs', 'Bread'].includes(picked), picked);
+  const inTwoDays = new Date(Date.now() + 2 * 86400000);
+  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  await alice.locator('.pl-new input[type=date]').fill(ymd(inTwoDays));
+  await alice.locator('.pl-new input[type=time]').fill('19:00');
+  await alice.getByPlaceholder('Place or link').fill('Odeon Leicester Square');
+  await alice.getByLabel(/Big plan/).check();
+  await alice.getByRole('button', { name: 'Send to Bobby 🐻' }).click();
+  await alice.getByText('Sent to Bobby 🐻').waitFor();
+  // The banner shows one countdown at a time (soonest first); arrows step through them.
+  const bannerWith = async (p, text) => {
+    const b = p.locator('.cd-banner');
+    await b.waitFor({ timeout: 15000 });
+    const seen = [];
+    for (let i = 0; i < 6; i++) {
+      const t = (await b.textContent()) || '';
+      if (t.includes(text)) return b;
+      seen.push(t);
+      const next = b.getByRole('button', { name: 'Next countdown' });
+      if (await next.count()) await next.click(); else await p.waitForTimeout(1000);
+      await p.waitForTimeout(300);
+    }
+    throw new Error(`No countdown for ${text}; banner showed: ${seen.join(' | ')}`);
+  };
+  // Bob is in the chat (Alice's 📅 panel covers hers; she sees it once the panel closes).
+  await bannerWith(bob, picked);
+  await bob.waitForTimeout(300);
+  await shot(bob, 'planner2-countdown');
+
+  step('Planner 2 · Plan details: Maps link, a checklist, a ticket photo');
+  await cpA.locator('.pl-ev', { hasText: picked }).click();
+  const mapHref = await alice.locator('.pl-map').getAttribute('href');
+  assert.match(mapHref, /^https:\/\/(maps\.apple\.com\/\?q=|www\.google\.com\/maps\/search\/\?api=1&query=)Odeon%20Leicester%20Square$/);
+  await alice.getByPlaceholder('e.g. Bring charger').fill('Bring charger');
+  await alice.getByPlaceholder('e.g. Bring charger').press('Enter');
+  await alice.getByRole('button', { name: 'Tick Bring charger' }).click();
+  await alice.getByRole('button', { name: 'Untick Bring charger' }).waitFor();
+  await alice.locator('.pl-extras input[aria-label="Choose a photo"]').setInputFiles({ name: 'ticket.png', mimeType: 'image/png', buffer: Buffer.from(AVATAR_PNG, 'base64') });
+  await alice.getByText('Photo added').waitFor({ timeout: 20000 });
+  await alice.locator('img.pl-photo').waitFor({ timeout: 15000 });
+  await alice.waitForTimeout(300);
+  await shot(alice, 'planner2-plan-details');
+  await bob.locator('.pl-card-msg', { hasText: picked }).getByText('1/1 on the checklist').waitFor({ timeout: 15000 });
+  await alice.keyboard.press('Escape');
+  await cpA.getByRole('button', { name: 'Close' }).first().click();
+  // Tapping the countdown opens the chat's planner.
+  await (await bannerWith(alice, picked)).locator('.cd-main').click();
+  await cpA.waitFor();
+  await cpA.getByRole('button', { name: 'Close' }).first().click();
+
+  step('Planner 2 · A repeating task keeps a streak; the week review');
+  await alice.getByRole('button', { name: 'Back to chats' }).click();
+  await alice.getByRole('button', { name: 'Open your planner' }).click();
+  await pl.waitFor();
+  await pl.getByRole('tab', { name: 'Tasks', exact: true }).click();
+  await pl.getByRole('button', { name: 'New plan or task' }).click();
+  await alice.locator('#pl-what').fill('Water the plants');
+  await alice.getByRole('button', { name: 'Just me' }).click();
+  await alice.locator('.pl-new select').selectOption({ label: '🔁 Every 3 days' });
+  await alice.getByRole('button', { name: 'Add task' }).click();
+  const water = pl.locator('.pl-task', { hasText: 'Water the plants' });
+  await water.getByText('🔁 Every 3 days').waitFor();
+  await water.getByRole('button', { name: 'Mark Water the plants done' }).click();
+  await alice.waitForTimeout(400);
+  await water.getByRole('button', { name: 'Mark Water the plants done' }).click();
+  await water.getByText(/🔥 2/).waitFor({ timeout: 10000 });
+  await shot(alice, 'planner2-streak');
+  await pl.getByRole('button', { name: '🗓 Week' }).click();
+  const review = alice.getByRole('dialog', { name: 'Your week' });
+  await review.locator('.pl-review-line.done', { hasText: 'Water the plants' }).first().waitFor();
+  assert.ok(Number(await review.locator('.pl-review-stats b').first().textContent()) >= 3);
+  await alice.waitForTimeout(300);
+  await shot(alice, 'planner2-review');
+  await alice.keyboard.press('Escape');
+  await pl.getByRole('tab', { name: 'Tasks', exact: true }).waitFor();
+  await pl.getByRole('tab', { name: '📝 Lists' }).click();
+  await pl.locator('.pl-list-card', { hasText: 'Groceries' }).getByText('with Bobby 🐻 · 2 to go of 3').waitFor();
+  await shot(alice, 'planner2-lists');
+
+  step('Planner 2 · My birthday (shared with contacts) and the calendar subscription link');
+  const tomorrow = new Date(Date.now() + 86400000);
+  await pl.getByRole('button', { name: 'Planner settings' }).click();
+  const st = alice.getByRole('dialog', { name: 'Planner settings' });
+  await st.getByLabel('Your birthday').fill(`1995-${ymd(tomorrow).slice(5)}`);
+  await st.getByLabel(/Show the day/).check();
+  await st.getByRole('button', { name: 'Save birthday' }).click();
+  await alice.getByText('Birthday saved').waitFor();
+  await st.getByRole('button', { name: 'Make my calendar link' }).click();
+  const feedLink = await st.locator('.pl-feed-url').inputValue();
+  const fm = feedLink.match(/\/feed\/([^/]+)\/([a-f0-9]{32})\.ics$/);
+  assert.ok(fm, feedLink);
+  await alice.waitForTimeout(300);
+  await shot(alice, 'planner2-settings');
+  {
+    const base = `http://127.0.0.1:5001/${PROJECT}/us-central1/plannerFeed`;
+    const res = await fetch(`${base}/feed/${fm[1]}/${fm[2]}.ics`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /text\/calendar/);
+    const ics = await res.text();
+    assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\n'), ics.slice(0, 40));
+    assert.ok(ics.trimEnd().endsWith('END:VCALENDAR'));
+    for (const t of ['Gym', 'Movie night', picked]) assert.ok(ics.includes(t), `feed has ${t}`);
+    assert.match(ics, /\(with Bobby\)/);
+    const bad = await fetch(`${base}/feed/${fm[1]}/${'0'.repeat(32)}.ics`);
+    assert.equal(bad.status, 404);
+  }
+  await alice.keyboard.press('Escape');
+  await alice.getByRole('button', { name: 'Close planner' }).click();
+  // Bob sees it in his planner, tomorrow, all day.
+  await bob.getByRole('button', { name: 'Back to chats' }).click();
+  await bob.getByRole('button', { name: 'Open your planner' }).click();
+  const plB = bob.locator('.planner');
+  await plB.getByRole('button', { name: 'Later' }).click();
+  await plB.locator('.pl-allday .pl-ev', { hasText: 'alice’s birthday' }).waitFor({ timeout: 15000 });
+  await bob.waitForTimeout(300);
+  await shot(bob, 'planner2-birthday');
+  await bob.getByRole('button', { name: 'Close planner' }).click();
+
+  step('Planner 2 · After a shared plan: “How was it?” — stars go to the Scrapbook');
+  {
+    const room = await alice.evaluate(() => localStorage.getItem('hi.room'));
+    const rd = await (await fetch(`${ST_DB}/rooms/${room}`, { headers: ST_H })).json();
+    const owner = rd.fields.owner.stringValue;
+    const start = Date.now() - 2 * 86400000;
+    const v = (x) => (x === null ? { nullValue: null } : typeof x === 'number' ? { integerValue: String(x) } : typeof x === 'boolean' ? { booleanValue: x } : typeof x === 'string' ? { stringValue: x } : Array.isArray(x) ? { arrayValue: {} } : { mapValue: {} });
+    const plan = {
+      title: 'Beach day', emoji: '🏖️', kind: 'plan', startMs: start, endMs: null, allDay: false, tz: 'UTC', repeat: null, place: '', note: '',
+      mediaItemId: null, rsvp: {}, remind: null, remindAtMs: null, untilMs: start, createdBy: owner, src: null, options: null, votes: {},
+      big: false, photoPath: null, checklist: [], ratings: {}, updatedBy: owner,
+    };
+    const fields = Object.fromEntries(Object.entries(plan).map(([k, x]) => [k, v(x)]));
+    fields.createdAt = { timestampValue: new Date(start).toISOString() };
+    fields.updatedAt = { timestampValue: new Date(start).toISOString() };
+    let res = await fetch(`${ST_DB}/rooms/${room}/plans?documentId=memory1`, { method: 'POST', headers: ST_H, body: JSON.stringify({ fields }) });
+    assert.equal(res.status, 200);
+    res = await fetch(`${ST_DB}/rooms/${room}/tabs/general/messages?documentId=memory-card`, {
+      method: 'POST', headers: ST_H,
+      body: JSON.stringify({ fields: { uid: { stringValue: owner }, kind: { stringValue: 'plan' }, text: { stringValue: '🏖️ Beach day' }, planId: { stringValue: 'memory1' }, createdAt: { timestampValue: new Date().toISOString() } } }),
+    });
+    assert.equal(res.status, 200);
+  }
+  await alice.locator('.chat-open', { hasText: 'Bobby 🐻' }).click();
+  await bob.locator('.chat-open', { hasText: 'alice' }).first().click();
+  const beachB = bob.locator('.pl-card-msg', { hasText: 'Beach day' });
+  await beachB.getByText('✨ How was it?').waitFor({ timeout: 15000 });
+  await beachB.getByRole('button', { name: '4 stars' }).click();
+  await bob.getByText('Saved to your Scrapbook').waitFor();
+  await alice.locator('.pl-card-msg', { hasText: 'Beach day' }).getByText('Bobby 🐻: ★★★★☆').waitFor({ timeout: 15000 });
+  await bob.waitForTimeout(300);
+  await shot(bob, 'planner2-memory');
 
   step('Devices: a second sign-in, rename, primary, remote sign-out, protection + approval, sign out all others');
   {

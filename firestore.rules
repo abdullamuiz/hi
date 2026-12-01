@@ -80,8 +80,11 @@ service cloud.firestore {
     function validPlanData(d) {
       return d.keys().hasOnly(['title', 'emoji', 'kind', 'startMs', 'endMs', 'allDay', 'tz', 'repeat', 'place', 'note',
                                'mediaItemId', 'rsvp', 'remind', 'remindAtMs', 'untilMs', 'createdBy', 'createdAt', 'src',
-                               'options', 'votes', 'updatedAt', 'updatedBy'])
-        && str(d.title, 1, 120) && str(d.emoji, 0, 16) && d.kind in ['plan', 'movie']
+                               'options', 'votes', 'updatedAt', 'updatedBy', 'big', 'photoPath', 'checklist', 'ratings'])
+        && str(d.title, 1, 120) && str(d.emoji, 0, 16) && d.kind in ['plan', 'movie', 'anniversary']
+        && d.get('big', false) is bool
+        && d.get('checklist', []) is list && d.get('checklist', []).size() <= 20
+        && d.get('ratings', {}) is map && d.get('ratings', {}).size() <= 2
         && d.startMs is int && optInt(d.endMs) && (d.endMs == null || d.endMs >= d.startMs)
         && d.allDay is bool && str(d.tz, 1, 64)
         && d.repeat in [null, 'daily', 'weekly', 'monthly', 'yearly']
@@ -96,7 +99,12 @@ service cloud.firestore {
     }
     function validTaskData(d) {
       return d.keys().hasOnly(['title', 'dueMs', 'dueTime', 'assignee', 'createdBy', 'createdAt', 'done', 'doneAt', 'doneBy',
-                               'steps', 'planId', 'src', 'snoozedFrom', 'nudgedAt', 'closedAtMs', 'updatedAt', 'updatedBy'])
+                               'steps', 'planId', 'src', 'snoozedFrom', 'nudgedAt', 'closedAtMs', 'updatedAt', 'updatedBy',
+                               'everyDays', 'weekdays', 'streak', 'doneLog'])
+        && (d.get('everyDays', null) == null || (d.everyDays is int && d.everyDays >= 1 && d.everyDays <= 365))
+        && (d.get('weekdays', null) == null || (d.weekdays is list && d.weekdays.size() >= 1 && d.weekdays.size() <= 7))
+        && d.get('streak', 0) is int && d.get('streak', 0) >= 0
+        && d.get('doneLog', []) is list && d.get('doneLog', []).size() <= 30
         && str(d.title, 1, 200) && optInt(d.dueMs) && d.dueTime is bool && str(d.assignee, 1, 128)
         && d.done is bool && optInt(d.doneAt) && (d.doneBy == null || str(d.doneBy, 1, 128))
         && d.steps is list && d.steps.size() <= 20
@@ -105,6 +113,14 @@ service cloud.firestore {
         && d.updatedBy == me() && d.updatedAt == request.time;
     }
     function docIdOk(id) { return id.matches('^[A-Za-z0-9_-]{1,64}$'); }
+    // A list (groceries, packing…): each item is its own entry in the `items` map, so two
+    // people ticking at once don't overwrite each other.
+    function validListData(d) {
+      return d.keys().hasOnly(['title', 'emoji', 'createdBy', 'createdAt', 'items', 'updatedAt', 'updatedBy'])
+        && str(d.title, 1, 60) && str(d.emoji, 0, 16)
+        && d.items is map && d.items.size() <= 300
+        && d.updatedBy == me() && d.updatedAt == request.time;
+    }
 
     // ---------------------------------------------------------------- users
     match /users/{uid} {
@@ -204,9 +220,27 @@ service cloud.firestore {
       match /plans/{pid} {
         allow read, delete: if signedIn() && me() == uid;
         allow create: if signedIn() && me() == uid && sessionOk() && docIdOk(pid) && validPlanData(incoming())
+          && incoming().get('photoPath', null) == null
           && incoming().createdBy == me() && incoming().createdAt == request.time;
         allow update: if signedIn() && me() == uid && sessionOk() && validPlanData(incoming())
+          && incoming().get('photoPath', null) == null
           && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt;
+      }
+      // My own lists.
+      match /lists/{lid} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create: if signedIn() && me() == uid && sessionOk() && docIdOk(lid) && validListData(incoming())
+          && incoming().createdBy == me() && incoming().createdAt == request.time;
+        allow update: if signedIn() && me() == uid && sessionOk() && validListData(incoming())
+          && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt;
+      }
+      // Private to me: the secret key of my calendar subscription link (the server checks it).
+      match /private/{pdoc} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create, update: if signedIn() && me() == uid && sessionOk() && pdoc == 'feed'
+          && onlyKeys(['key', 'createdAt'])
+          && incoming().key is string && incoming().key.matches('^[a-f0-9]{32}$')
+          && incoming().createdAt == request.time;
       }
       match /tasks/{tid} {
         allow read, delete: if signedIn() && me() == uid;
@@ -248,9 +282,15 @@ service cloud.firestore {
           && (p.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$') || p.matches('^https://[^\\s]+$'))
         );
       }
+      // A shared birthday: day and month only (the year stays private).
+      function validBday(b) {
+        return b == null || (b is map && b.keys().hasOnly(['m', 'd']) && b.m is int && b.d is int
+          && b.m >= 1 && b.m <= 12 && b.d >= 1 && b.d <= 31);
+      }
       allow read: if signedIn();
       allow create, update: if signedIn() && me() == uid
-        && onlyKeys(['name', 'photo', 'about', 'note', 'updatedAt'])
+        && onlyKeys(['name', 'photo', 'about', 'note', 'birthday', 'updatedAt'])
+        && validBday(incoming().get('birthday', null))
         && str(incoming().name, 1, 40)
         && validPhoto(incoming().get('photo', null))
         && str(incoming().get('about', ''), 0, 80)
@@ -1029,15 +1069,27 @@ service cloud.firestore {
         function rsvpOk() {
           return !(me() in incoming().rsvp) || incoming().rsvp[me()] in ['in', 'maybe', 'out'];
         }
+        // A photo or ticket: one of this chat's photos.
+        function photoOk() {
+          let p = incoming().get('photoPath', null);
+          return p == null || (p is string && p.matches('^rooms/' + roomId + '/photos/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_.-]{1,80}$'));
+        }
+        // How was it? My own stars only, 1 to 5.
+        function ratingsOk() {
+          let r = incoming().get('ratings', {});
+          return r.diff(resource.data.get('ratings', {})).affectedKeys().hasOnly([me()])
+            && (!(me() in r) || r[me()] in [1, 2, 3, 4, 5]);
+        }
         allow read: if isMember(roomId);
         allow create: if isMember(roomId) && roomData(roomId).get('left', null) == null
           && docIdOk(pid) && validPlanData(incoming())
           && incoming().createdBy == me() && incoming().createdAt == request.time
           && incoming().rsvp.keys().hasOnly([me()]) && rsvpOk()
-          && incoming().votes.keys().hasOnly([me()]);
+          && incoming().votes.keys().hasOnly([me()])
+          && photoOk() && incoming().get('ratings', {}).size() == 0;
         allow update: if isMember(roomId) && validPlanData(incoming())
           && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt
-          && onlyMine('rsvp') && rsvpOk()
+          && onlyMine('rsvp') && rsvpOk() && photoOk() && ratingsOk()
           // Votes: your own, or (once you both agree) cleared together with the options.
           && (onlyMine('votes') || (incoming().options == null && incoming().votes.size() == 0));
         allow delete: if isMember(roomId);
@@ -1061,6 +1113,17 @@ service cloud.firestore {
         allow update: if isMember(roomId) && validTaskData(incoming()) && assigneeOk()
           && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt
           && (isNudge() || !changedKeys().hasAny(['nudgedAt']));
+        allow delete: if isMember(roomId);
+      }
+
+      // rooms/{id}/lists/{listId}: a shared list. Either of you adds, ticks, removes.
+      match /lists/{lid} {
+        allow read: if isMember(roomId);
+        allow create: if isMember(roomId) && roomData(roomId).get('left', null) == null
+          && docIdOk(lid) && validListData(incoming())
+          && incoming().createdBy == me() && incoming().createdAt == request.time;
+        allow update: if isMember(roomId) && validListData(incoming())
+          && incoming().createdBy == resource.data.createdBy && incoming().createdAt == resource.data.createdAt;
         allow delete: if isMember(roomId);
       }
 

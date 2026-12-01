@@ -19,7 +19,7 @@ export interface Plan {
   roomId: string | null;
   title: string;
   emoji: string;
-  kind: 'plan' | 'movie';
+  kind: PlanKind;
   startMs: number;
   endMs: number | null;
   allDay: boolean;
@@ -37,7 +37,19 @@ export interface Plan {
   /** Find a time: up to 3 suggested starts; null once one is agreed. */
   options: number[] | null;
   votes: Record<string, number[]>;
+  /** ⭐ A big plan: shows a countdown at the top of the chat. */
+  big: boolean;
+  /** A photo or ticket (shared plans): rooms/{id}/photos/{uid}/{file}.jpg */
+  photoPath: string | null;
+  /** "Bring charger" — a small checklist for the plan. */
+  checklist: Step[];
+  /** After it's happened: how was it? uid → 1..5. */
+  ratings: Record<string, number>;
+  /** Made on this phone, not stored (a contact's birthday). Read-only. */
+  virtual?: boolean;
 }
+
+export type PlanKind = 'plan' | 'movie' | 'anniversary';
 
 export interface Step { text: string; done: boolean }
 
@@ -61,6 +73,13 @@ export interface Task {
   snoozedFrom: number | null;
   nudgedAtMs: number | null;
   closedAtMs: number;
+  /** Repeating task: every N days, or on these weekdays (0 = Sunday). */
+  everyDays: number | null;
+  weekdays: number[] | null;
+  /** Times in a row it was done on time. */
+  streak: number;
+  /** When it was done (repeating tasks: the last 30 times). */
+  doneLog: number[];
 }
 
 /** One visible occurrence of a plan. */
