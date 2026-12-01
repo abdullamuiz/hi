@@ -1960,3 +1960,10 @@ div.tod-card { opacity: .55; }
 .gcal-prompt { display: flex; flex-direction: column; gap: 10px; margin: 8px 12px; padding: 14px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); }
 .gcal-prompt-txt { display: flex; flex-direction: column; gap: 4px; }
 .gcal-prompt-btns { display: flex; gap: 8px; }
+
+/* Today card: the next thing, counting down */
+.today-next { display: grid; grid-template-columns: 1fr auto; column-gap: 10px; align-items: baseline; padding: 8px 10px; margin: 2px 0; border-radius: 14px; background: color-mix(in srgb, currentColor 10%, transparent); text-align: left; }
+.today-next-title { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; grid-column: 1; grid-row: 1; }
+.today-next-title i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex-shrink: 0; }
+.today-next-when { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-family: var(--head); font-weight: 700; font-size: 17px; white-space: nowrap; }
+.today-next-sub { grid-column: 1; grid-row: 2; font-size: 12.5px; opacity: .8; padding-left: 16px; }

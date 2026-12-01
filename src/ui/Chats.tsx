@@ -28,7 +28,7 @@ import { InstallBanner } from './Install';
 import { myMoves, roomThreadsSeen, threadDot } from '../lib/moves';
 import { ensurePlannerSettings, usePlanner, type PlannerSettings } from '../data/planner';
 import { watchProfile } from '../data/profile';
-import { addDays, expand, isForMe, nextOf, startOfDay, timeOf, todaySummary, colourOf, type Plan, type Task } from '../lib/planner';
+import { addDays, countdown, expand, isForMe, nextOf, nextUp, startOfDay, timeOf, todaySummary, colourOf, type Occ, type Plan, type Task } from '../lib/planner';
 import { PlannerScreen, useNow, type PlanContact } from './Planner';
 import { takeGcalReturn, useGcal, useGoogleEvents } from '../data/gcal';
 import { googlePlans, planColour } from '../lib/gcal';
@@ -141,9 +141,16 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
   }), [planContacts, birthdays]);
   const plan = useMemo(() => (bdays.length ? { ...planLive, plans: [...planLive.plans, ...bdays] } : planLive), [planLive, bdays]);
   // Google Calendar events: only on this phone, only while the planner is open.
-  const gcal = useGcal(user.uid, !!planner);
+  const gcal = useGcal(user.uid);
   const gTo = addDays(startOfDay(Date.now()), 100);
   const gEvents = useGoogleEvents(!!planner && !!gcal?.connected, Math.max(planFrom, gTo - 125 * 86_400_000), gTo, gcal?.show.join(',') || '');
+  // The Today card's countdown also uses the next 8 days of Google events (cached for 5 minutes).
+  const g0 = startOfDay(Date.now());
+  const gSoon = useGoogleEvents(!planner && !!gcal?.connected, g0, addDays(g0, 8), `soon:${gcal?.show.join(',') || ''}`);
+  const todayPlans = useMemo(() => {
+    const g = planner ? gEvents : gSoon;
+    return g.length ? [...plan.plans, ...googlePlans(g)] : plan.plans;
+  }, [plan.plans, gEvents, gSoon, planner]);
   const plannerData = useMemo(() => (gEvents.length ? { ...plan, plans: [...plan.plans, ...googlePlans(gEvents)] } : plan), [plan, gEvents]);
   // Back from Google's permission page (?planner=settings&gcal=…).
   useEffect(() => {
@@ -190,7 +197,7 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
             onTheirs={(roomId, name, note) => setSheet({ kind: 'note-reply', roomId, name, note })}
           />
 
-          {plan.ready && <TodayCard plans={plan.plans} tasks={plan.tasks} me={user.uid} now={nowMin} nameOf={(r) => planContacts.find((c) => c.roomId === r)?.name || ''} onOpen={() => setPlanner('1')} />}
+          {plan.ready && <TodayCard plans={todayPlans} tasks={plan.tasks} me={user.uid} now={nowMin} nameOf={(r) => planContacts.find((c) => c.roomId === r)?.name || ''} onOpen={() => setPlanner('1')} />}
 
           {invites.map((r) => {
             const existing = partnerOf.get(r.owner);
@@ -361,23 +368,36 @@ function chipDay(ms: number, now: number) {
   return new Date(ms).toLocaleDateString(undefined, { weekday: 'short' });
 }
 
-/** Top of the chat list: what's on today. */
+/** Top of the chat list: what's next (counting down) and what's on today, from Hi and Google Calendar. */
 function TodayCard({ plans, tasks, me, now, nameOf, onOpen }: { plans: Plan[]; tasks: Task[]; me: string; now: number; nameOf(r: string | null): string; onOpen(): void }) {
   const t0 = startOfDay(now);
-  const occ = useMemo(() => expand(plans, t0, addDays(t0, 1)), [plans, t0]);
+  const occ = useMemo(() => expand(plans, t0, addDays(t0, 8)), [plans, t0]);
   const s = todaySummary(occ, tasks, me, now);
+  const next = nextUp(occ, now, me);
   const label = new Date(now).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   const empty = !s.plans.length && !s.due;
+  const who = (o: Occ) => (o.plan.google ? ' · Google' : o.plan.roomId ? ` · ${nameOf(o.plan.roomId)}` : '');
+  const when = (o: Occ) => (startOfDay(o.startMs) === t0 ? timeOf(o.startMs)
+    : `${chipDay(o.startMs, now)} ${timeOf(o.startMs)}`);
+  const rest = s.plans.filter((o) => o !== next?.occ);
   return (
-    <button type="button" class={`today-card${empty ? ' empty' : ''}`} onClick={onOpen} aria-label={`Today: ${s.plans.length} plans, ${s.due} tasks due. Open planner`}>
+    <button type="button" class={`today-card${empty && !next ? ' empty' : ''}`} onClick={onOpen} aria-label={`Today: ${s.plans.length} plans, ${s.due} tasks due. Open planner`}>
       <span class="today-top"><b>Today · {label}</b><span class="today-open">Open ›</span></span>
-      {empty && <span class="today-line">Nothing planned. Tap to plan something.</span>}
-      {s.plans.slice(0, 3).map((o) => (
+      {next && (
+        <span class="today-next">
+          <span class="today-next-when">{next.live ? `Now · ends in ${countdown(next.occ.endMs - now)}` : `in ${countdown(next.occ.startMs - now)}`}</span>
+          <span class="today-next-title"><i class={`c-${planColour(next.occ.plan)}`} />{next.occ.plan.title}</span>
+          <span class="today-next-sub">{next.live ? `until ${timeOf(next.occ.endMs)}` : when(next.occ)}{who(next.occ)}</span>
+        </span>
+      )}
+      {empty && !next && <span class="today-line">Nothing planned. Tap to plan something.</span>}
+      {empty && next && startOfDay(next.occ.startMs) !== t0 && <span class="today-line"><i class="c-none" />Nothing else today</span>}
+      {rest.slice(0, 3).map((o) => (
         <span class="today-line" key={o.plan.id + o.startMs}>
-          <i class={`c-${planColour(o.plan)}`} />{o.plan.allDay ? 'All day' : timeOf(o.startMs)} {o.plan.title}{o.plan.roomId ? ` · ${nameOf(o.plan.roomId)}` : ''}
+          <i class={`c-${planColour(o.plan)}`} />{o.plan.allDay ? 'All day' : timeOf(o.startMs)} {o.plan.title}{who(o)}
         </span>
       ))}
-      {s.plans.length > 3 && <span class="today-line"><i class="c-none" />+{s.plans.length - 3} more</span>}
+      {rest.length > 3 && <span class="today-line"><i class="c-none" />+{rest.length - 3} more</span>}
       {s.due > 0 && <span class="today-line"><i class="c-plum" />{s.due} {s.due === 1 ? 'task' : 'tasks'} due{s.fromThem ? ` · ${s.fromThem} from ${s.fromThem === 1 ? 'a friend' : 'friends'}` : ''}</span>}
     </button>
   );
