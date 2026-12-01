@@ -47,6 +47,8 @@ export interface Plan {
   ratings: Record<string, number>;
   /** Made on this phone, not stored (a contact's birthday). Read-only. */
   virtual?: boolean;
+  /** From Google Calendar (read-only, only on my own phone). */
+  google?: { link: string | null; color: string | null };
 }
 
 export type PlanKind = 'plan' | 'movie' | 'anniversary';

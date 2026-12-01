@@ -25,12 +25,15 @@ import {
   BirthdaySettings, CantDecide, eveningFree, FeedSettings, FreeEvening, HowWasIt, ListSheet, ListsView, NewListSheet, PlanExtras,
   repeatBadge, TaskRepeatPicker, WeekReviewSheet, type SpinOpt,
 } from './Planner2';
+import { busyLabel, planColour } from '../lib/gcal';
+import { googleBusy } from '../data/gcal';
+import { GcalSettings } from './GoogleCal';
 
 /** Someone I share a chat with (a planner "calendar"). */
 export interface PlanContact { roomId: string; uid: string; name: string }
 
 export type PlannerView = 'day' | 'week' | 'month' | 'tasks';
-export type PlannerStart = PlannerView | 'review';
+export type PlannerStart = PlannerView | 'review' | 'settings';
 
 const RSVP_LABEL: Record<Rsvp, string> = { in: "I'm in", maybe: 'Maybe', out: "Can't" };
 const RSVP_MARK: Record<Rsvp, string> = { in: '✓ in', maybe: '? maybe', out: '✕ can’t' };
@@ -104,10 +107,16 @@ type PSheet =
 
 /** My planner: my own plans and tasks plus everything shared in my chats. */
 export function PlannerScreen({ me, contacts, data, settings, onRange, onClose, onOpenChat, onToast, initialView = 'day' }: ScreenProps) {
-  const [view, setView] = useState<PlannerView>(initialView === 'review' ? 'tasks' : initialView);
+  const [view, setView] = useState<PlannerView>(initialView === 'review' ? 'tasks' : initialView === 'settings' ? 'day' : initialView);
   const [day, setDay] = useState(() => startOfDay(Date.now()));
   const [month, setMonth] = useState(() => startOfMonth(Date.now()));
-  const [sheet, setSheet] = useState<PSheet>(initialView === 'review' ? { kind: 'review' } : null);
+  const [sheet, setSheet] = useState<PSheet>(null);
+  // Opened on the week review or settings (from a notification, or back from Google): open that
+  // sheet after the planner's own back-history entry, so "back" closes the sheet first.
+  useEffect(() => {
+    if (initialView === 'review') setSheet({ kind: 'review' });
+    else if (initialView === 'settings') setSheet({ kind: 'settings' });
+  }, []);
   const [taskSub, setTaskSub] = useState<'tasks' | 'lists'>('tasks');
   // Lists only listen while they're on screen (or something needs them).
   const listsOn = (view === 'tasks' && taskSub === 'lists') || sheet?.kind === 'list' || sheet?.kind === 'spin' || sheet?.kind === 'new';
@@ -329,7 +338,7 @@ function EventChip({ occ, nameOfRoom, me, compact, onOpen, style }: {
   occ: Occ; nameOfRoom(r: string | null): string; me: string; compact?: boolean; onOpen(): void; style?: Record<string, string>;
 }) {
   const p = occ.plan;
-  const who = p.roomId ? `with ${nameOfRoom(p.roomId)}` : 'Personal';
+  const who = p.google ? 'Google Calendar' : p.roomId ? `with ${nameOfRoom(p.roomId)}` : 'Personal';
   const going = p.roomId ? Object.entries(p.rsvp) : [];
   const allIn = going.length >= 2 && going.every(([, r]) => r === 'in');
   const mine = p.rsvp[me];
@@ -338,7 +347,7 @@ function EventChip({ occ, nameOfRoom, me, compact, onOpen, style }: {
     who, p.repeat ? '🔁' : '', allIn ? 'both in ✓' : mine === 'maybe' ? 'maybe' : mine === 'out' ? 'can’t' : '',
   ].filter(Boolean).join(' · ');
   return (
-    <button type="button" class={`pl-ev c-${colourOf(p.roomId)}${compact ? ' compact' : ''}${mine === 'out' ? ' out' : ''}`} style={style} onClick={onOpen}
+    <button type="button" class={`pl-ev c-${planColour(p)}${compact ? ' compact' : ''}${mine === 'out' ? ' out' : ''}`} style={style} onClick={onOpen}
       aria-label={`${p.title}, ${whenLabel(occ.startMs, p.allDay)}, ${who}`}>
       <b>{p.emoji ? `${p.emoji} ` : p.kind === 'movie' ? '🎬 ' : ''}{p.title}</b>
       {!compact && <span>{sub}</span>}
@@ -474,7 +483,7 @@ function MonthView({ month, now, selected, me, data, nameOfRoom, contacts, onSel
   const occ = useMemo(() => expand(data.plans, gridStart, end), [data.plans, gridStart, end]);
   const byDay = useMemo(() => {
     const m = new Map<string, string[]>();
-    for (const o of occ) { const k = dayKey(o.startMs); m.set(k, [...(m.get(k) || []), colourOf(o.plan.roomId)]); }
+    for (const o of occ) { const k = dayKey(o.startMs); m.set(k, [...(m.get(k) || []), planColour(o.plan)]); }
     for (const t of data.tasks) if (!t.done && t.dueMs != null) { const k = dayKey(t.dueMs); m.set(k, [...(m.get(k) || []), 'plum']); }
     return m;
   }, [occ, data.tasks]);
@@ -644,11 +653,23 @@ export function NewSheet({ me, contacts, plans, init = {}, lists = [], onDone }:
   const title = (titleOnly.current ? text.trim() : parsed.title) || (mode === 'movie' ? 'Movie night' : '');
   const startMs = date ? fromInputs(date, allDay || !time ? null : time) : null;
 
-  const suggest = () => {
+  const [slotNote, setSlotNote] = useState('');
+  const suggest = async () => {
     const from = Date.now();
-    const busyRanges: [number, number][] = expand(plans, startOfDay(from), addDays(startOfDay(from), 9)).map((o) => [o.startMs, o.endMs]);
+    const to = addDays(startOfDay(from), 9);
+    const busyRanges: [number, number][] = expand(plans, startOfDay(from), to).map((o) => [o.startMs, o.endMs]);
+    // Google Calendar busy times: mine, and theirs if they connected and allow it (times only).
+    let note = '';
+    if (roomId) {
+      try {
+        const g = await googleBusy(roomId, from, to);
+        busyRanges.push(...(g.mine || []), ...(g.theirs || []));
+        note = busyLabel(!!g.mine, !!g.theirs, them);
+      } catch { /* not set up or offline: Hi's own plans still count */ }
+    }
     const s = freeSlots(busyRanges, from, 3);
     setSlots(s);
+    setSlotNote(note);
     if (!s.length) setErr('No free evenings in the next week.');
   };
 
@@ -809,7 +830,7 @@ export function NewSheet({ me, contacts, plans, init = {}, lists = [], onDone }:
               ))}
             </div>
             <label class="pl-toggle"><input type="checkbox" checked={voteOn} onChange={(e) => setVoteOn(e.currentTarget.checked)} /> Let {them} vote on these</label>
-            <div class="fine">Free in your planner. {them}’s own plans stay private, so they pick what works for them.</div>
+            <div class="fine">{slotNote || `Free in your planner. ${them}’s own plans stay private, so they pick what works for them.`}</div>
           </>)}
         </div>
       )}
@@ -879,8 +900,8 @@ export function PlanDetail({ occ, me, contact, theirTz, onEdit, onOpenChat, onTo
   const [confirm, setConfirm] = useState(false);
   return (
     <div class="pl-detail">
-      <div class={`pl-detail-head c-${colourOf(p.roomId)}`}>
-        <div class="pl-detail-kind">{p.kind === 'movie' ? '🎬 Movie time' : p.roomId ? `📅 with ${contact?.name || 'chat'}` : '📅 Personal'}</div>
+      <div class={`pl-detail-head c-${planColour(p)}`}>
+        <div class="pl-detail-kind">{p.google ? '📆 Google Calendar' : p.kind === 'movie' ? '🎬 Movie time' : p.roomId ? `📅 with ${contact?.name || 'chat'}` : '📅 Personal'}</div>
         <div class="sheet-title">{p.emoji && p.kind !== 'movie' ? `${p.emoji} ` : ''}{p.title}</div>
         <div class="pl-detail-when">{whenLabel(occ.startMs, p.allDay)}{!p.allDay && occ.endMs - occ.startMs !== 3_600_000 ? ` – ${timeOf(occ.endMs)}` : ''}</div>
         {tzLine && <div class="fine">🌍 {tzLine}</div>}
@@ -888,7 +909,12 @@ export function PlanDetail({ occ, me, contact, theirTz, onEdit, onOpenChat, onTo
         {p.remind != null && <div class="fine">🔔 {REMIND_LABEL(p.remind)}</div>}
         {p.note && <div class="fine">{p.note}</div>}
       </div>
-      {p.virtual ? (
+      {p.google ? (
+        <div class="pl-actions">
+          <div class="fine center">From your Google Calendar. Only you can see it in Hi.</div>
+          {p.google.link && <a class="btn-ghost" href={p.google.link} target="_blank" rel="noopener noreferrer">Open in Google Calendar</a>}
+        </div>
+      ) : p.virtual ? (
         <div class="pl-actions">
           <div class="fine center">From {contact?.name || 'their'} profile. 🎉</div>
           <button type="button" class="btn-primary" onClick={onEdit}>Plan something</button>
@@ -1001,6 +1027,8 @@ function SettingsSheet({ me, settings, onDone, onToast }: { me: string; settings
       <label class="pl-toggle big"><input type="checkbox" checked={review} onChange={(e) => setReview(e.currentTarget.checked)} /> Sunday week review</label>
       <div class="fine">Sunday at 7 PM: what got done, what was missed, and what’s coming. One tap moves missed tasks to next week.</div>
       <button type="button" class="btn-primary" onClick={() => setPlannerSettings(me, { on, at: /^\d{2}:\d{2}$/.test(at) ? at : '08:00', tz: localTz(), review }).then(() => onDone('Saved')).catch((e) => onDone(e.message))}>Save</button>
+      <hr class="pl-hr" />
+      <GcalSettings me={me} onToast={onToast} />
       <hr class="pl-hr" />
       <BirthdaySettings me={me} onToast={onToast} />
       <hr class="pl-hr" />

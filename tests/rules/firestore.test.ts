@@ -1604,3 +1604,30 @@ describe('planner', () => {
     await assertFails(setDoc(doc(bob(), 'rooms', ROOM, 'members', 'bob'), { uid: 'bob', tz: '' }, { merge: true }));
   });
 });
+
+describe('Google Calendar', () => {
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'users/alice/gcal/state'), { connected: true, show: ['primary'], copy: true, shareBusy: true, hiCalendarId: 'hi@x' });
+      await setDoc(doc(db, 'gcalUsers/alice'), { refreshToken: 'secret' });
+      await setDoc(doc(db, 'gcalStates/abc'), { uid: 'alice' });
+    });
+  });
+  it('tokens and sign-ins in progress are server-only', async () => {
+    await assertFails(getDoc(doc(alice(), 'gcalUsers/alice')));
+    await assertFails(setDoc(doc(alice(), 'gcalUsers/alice'), { refreshToken: 'x' }));
+    await assertFails(getDoc(doc(alice(), 'gcalStates/abc')));
+    await assertFails(setDoc(doc(alice(), 'gcalStates/new'), { uid: 'alice' }));
+  });
+  it('I can read my state and change my choices, nothing else', async () => {
+    await assertSucceeds(getDoc(doc(alice(), 'users/alice/gcal/state')));
+    await assertFails(getDoc(doc(bob(), 'users/alice/gcal/state')));
+    await assertSucceeds(updateDoc(doc(alice(), 'users/alice/gcal/state'), { show: ['primary', 'work'], copy: false, shareBusy: false }));
+    await assertFails(updateDoc(doc(alice(), 'users/alice/gcal/state'), { connected: true, hiCalendarId: 'other' }));
+    await assertFails(updateDoc(doc(alice(), 'users/alice/gcal/state'), { copy: 'yes' }));
+    await assertFails(updateDoc(doc(bob(), 'users/alice/gcal/state'), { copy: false }));
+    await assertFails(setDoc(doc(alice(), 'users/alice/gcal/other'), { copy: false }));
+    await assertFails(deleteDoc(doc(alice(), 'users/alice/gcal/state')));
+  });
+});

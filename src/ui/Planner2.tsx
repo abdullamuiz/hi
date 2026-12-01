@@ -10,6 +10,7 @@ import {
   addItem, attachPlanPhoto, clearDone, createList, deleteList, feedUrl, getFeedKey, getMyBirthday, LIST_IDEAS, removeItem,
   resetFeedKey, setMyBirthday, tickItem, turnOffFeed, webcalUrl, type ListItem, type MyBirthday, type PlanList,
 } from '../data/lists';
+import { planColour } from '../lib/gcal';
 import { colourOf, whenLabel, timeOf, type Occ, type Plan, type Step, type Task } from '../lib/planner';
 import {
   askHowItWas, liveStreak, mapLink, nextMonday, prefersAppleMaps, stars, taskRepeatLabel, validBirthday, weekReview,
@@ -267,7 +268,7 @@ export function WeekReviewSheet({ me, data, nameOfRoom, onToast, onPlan, onTask 
       <div class="pl-label">Next 7 days</div>
       {!r.comingPlans.length && !r.comingTasks.length && <div class="fine">Nothing yet. A good week to plan something?</div>}
       {r.comingPlans.slice(0, 12).map((o) => (
-        <button type="button" class={`pl-review-line c-${colourOf(o.plan.roomId)}`} key={o.plan.id + o.startMs} onClick={() => onPlan(o)}>
+        <button type="button" class={`pl-review-line c-${planColour(o.plan)}`} key={o.plan.id + o.startMs} onClick={() => onPlan(o)}>
           {o.plan.emoji ? `${o.plan.emoji} ` : ''}{o.plan.title}<span class="fine"> · {whenLabel(o.startMs, o.plan.allDay)}</span>
         </button>
       ))}

@@ -38,6 +38,20 @@
         }
       },
       {
+        "source": "/gcal/callback",
+        "function": {
+          "functionId": "gcalCallback",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/gcal/hook",
+        "function": {
+          "functionId": "gcalWebhook",
+          "region": "us-central1"
+        }
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }

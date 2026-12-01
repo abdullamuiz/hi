@@ -30,6 +30,8 @@ import { ensurePlannerSettings, usePlanner, type PlannerSettings } from '../data
 import { watchProfile } from '../data/profile';
 import { addDays, expand, isForMe, nextOf, startOfDay, timeOf, todaySummary, colourOf, type Plan, type Task } from '../lib/planner';
 import { PlannerScreen, useNow, type PlanContact } from './Planner';
+import { takeGcalReturn, useGcal, useGoogleEvents } from '../data/gcal';
+import { googlePlans, planColour } from '../lib/gcal';
 import { birthdayPlan, validBirthday, type Birthday } from '../lib/planextra';
 
 interface Props {
@@ -117,7 +119,13 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
   // ---- planner: my plans + every chat's shared ones (small, filtered listeners)
   // null = closed; '1' = the planner; 'review' = the planner with the week review open.
   const [planner, setPlanner] = useState<string | null>(() => takePlanner());
-  useEffect(() => onPlannerRequest(() => { const w = takePlanner(); if (w) setPlanner(w); }), []);
+  useEffect(() => {
+    const off = onPlannerRequest(() => { const w = takePlanner(); if (w) setPlanner(w); });
+    // A request made between this list's first render and now (e.g. ?planner= on a fresh load).
+    const w = takePlanner();
+    if (w) setPlanner(w);
+    return off;
+  }, []);
   const [planFrom, setPlanFrom] = useState(() => startOfDay(Date.now()));
   const [plannerSettings, setPlannerSettings] = useState<PlannerSettings | null>(null);
   useEffect(() => { ensurePlannerSettings(user.uid).then(setPlannerSettings).catch(() => {}); }, [user.uid]);
@@ -132,6 +140,18 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
     return b ? [birthdayPlan(c.uid, c.roomId, c.name, b)] : [];
   }), [planContacts, birthdays]);
   const plan = useMemo(() => (bdays.length ? { ...planLive, plans: [...planLive.plans, ...bdays] } : planLive), [planLive, bdays]);
+  // Google Calendar events: only on this phone, only while the planner is open.
+  const gcal = useGcal(user.uid, !!planner);
+  const gTo = addDays(startOfDay(Date.now()), 100);
+  const gEvents = useGoogleEvents(!!planner && !!gcal?.connected, Math.max(planFrom, gTo - 125 * 86_400_000), gTo, gcal?.show.join(',') || '');
+  const plannerData = useMemo(() => (gEvents.length ? { ...plan, plans: [...plan.plans, ...googlePlans(gEvents)] } : plan), [plan, gEvents]);
+  // Back from Google's permission page (?planner=settings&gcal=…).
+  useEffect(() => {
+    const r = takeGcalReturn();
+    if (r === 'connected') flash('Google Calendar connected');
+    else if (r === 'cancelled') flash('Google Calendar wasn’t connected');
+    else if (r) flash('Connecting Google Calendar didn’t work. Try again.');
+  }, []);
   const nowMin = useNow();
   const chips = useMemo(() => rowChips(plan.plans, plan.tasks, user.uid, nowMin), [plan.plans, plan.tasks, user.uid, nowMin]);
 
@@ -274,7 +294,7 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
         </SheetFrame>
       )}
       {planner && (
-        <PlannerScreen me={user.uid} contacts={planContacts} data={plan} settings={plannerSettings} initialView={planner === 'review' ? 'review' : 'day'}
+        <PlannerScreen me={user.uid} contacts={planContacts} data={plannerData} settings={plannerSettings} initialView={planner === 'review' ? 'review' : planner === 'settings' ? 'settings' : 'day'}
           onRange={(ms) => setPlanFrom((cur) => (ms < cur ? ms : cur))}
           onClose={() => { setPlanner(null); setPlanFrom(startOfDay(Date.now())); }}
           onToast={flash}
@@ -354,7 +374,7 @@ function TodayCard({ plans, tasks, me, now, nameOf, onOpen }: { plans: Plan[]; t
       {empty && <span class="today-line">Nothing planned. Tap to plan something.</span>}
       {s.plans.slice(0, 3).map((o) => (
         <span class="today-line" key={o.plan.id + o.startMs}>
-          <i class={`c-${colourOf(o.plan.roomId)}`} />{o.plan.allDay ? 'All day' : timeOf(o.startMs)} {o.plan.title}{o.plan.roomId ? ` · ${nameOf(o.plan.roomId)}` : ''}
+          <i class={`c-${planColour(o.plan)}`} />{o.plan.allDay ? 'All day' : timeOf(o.startMs)} {o.plan.title}{o.plan.roomId ? ` · ${nameOf(o.plan.roomId)}` : ''}
         </span>
       ))}
       {s.plans.length > 3 && <span class="today-line"><i class="c-none" />+{s.plans.length - 3} more</span>}
