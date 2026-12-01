@@ -29,7 +29,12 @@ export async function claimUsername(user: User, name: string, old: string | null
     if (!p.exists()) {
       const n = (profileName || user.displayName || 'Friend').trim().slice(0, 40) || 'Friend';
       Object.assign(base, { name: n, nameLower: n.toLowerCase(), findable: true });
-    } else if (p.data()?.findable === undefined) base.findable = true;
+    } else {
+      if (p.data()?.findable === undefined) base.findable = true;
+      // Older profiles: add the lowercase name so name search finds them too.
+      const n = p.data()?.name;
+      if (typeof n === 'string' && n && p.data()?.nameLower === undefined) base.nameLower = n.toLowerCase();
+    }
     if (!s.exists()) tx.set(nameRef(name), { uid: user.uid });
     tx.set(profileRef(user.uid), base, { merge: true });
     if (old && old !== name) tx.delete(nameRef(old));
