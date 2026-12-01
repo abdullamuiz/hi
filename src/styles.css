@@ -1702,7 +1702,8 @@ div.tod-card { opacity: .55; }
 }
 .pl-strip-day b { font-size: 16px; font-family: var(--head); }
 .pl-strip-wd { color: var(--muted); }
-.pl-strip-day i { width: 5px; height: 5px; border-radius: 50%; }
+.pl-strip-day i { display: block; order: 3; width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
+.pl-strip-day .pl-strip-wd { order: 1; } .pl-strip-day b { order: 2; line-height: 1.15; }
 .pl-strip-day i.dot { background: var(--them); }
 .pl-strip-day.today b { color: var(--them); }
 .pl-strip-day.on { background: var(--me); color: var(--on-me); }

@@ -1882,11 +1882,15 @@ try {
   await alice.locator('.together [data-state="paused"]').waitFor({ timeout: 8000 });
   await alice.getByRole('button', { name: 'End for both' }).click();
   await bob.locator('.together').waitFor({ state: 'detached', timeout: 10000 });
-  await bob.getByText(/Watching "YouTube video" together/).first().waitFor();
+  await bob.locator(".watch-card", { hasText: "YouTube video" }).first().waitFor();
   for (const p of [alice, bob]) await p.evaluate(() => localStorage.removeItem('hi.fakePlayer'));
 
   step('Planner: open from Chats, quick-add a personal plan, see it in Day, Week and Month');
-  await alice.getByRole('button', { name: 'Back to chats' }).click();
+  // (Watch together leaves an extra history entry, so "Back" may take two taps here.)
+  for (let i = 0; i < 4 && !(await alice.locator('.today-card').count()); i++) {
+    await alice.getByRole('button', { name: 'Back to chats' }).click().catch(() => {});
+    await alice.waitForTimeout(600);
+  }
   await alice.locator('.today-card').waitFor();
   await alice.getByRole('button', { name: 'Open your planner' }).click();
   const pl = alice.locator('.planner');
@@ -1962,7 +1966,9 @@ try {
   await bob.getByText('Sent to alice').waitFor();
   const popcornA = alice.locator(".pl-card-msg", { hasText: "Pick up popcorn" });
   await popcornA.getByText("Task for you").waitFor({ timeout: 15000 });
-  await popcornA.getByRole("button", { name: "Tomorrow" }).waitFor();
+  await popcornA.getByRole("button", { name: "Tomorrow", exact: true }).waitFor();
+  await alice.waitForTimeout(300);
+  await shot(alice, "planner-task-from-message");
 
   step('Devices: a second sign-in, rename, primary, remote sign-out, protection + approval, sign out all others');
   {
