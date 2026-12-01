@@ -7,7 +7,8 @@ import {
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { db } from '../firebase';
 import { addCardMessage } from './messages';
-import { FOREVER, OPEN, startOfDay, type MsgLink, type Plan, type Rsvp, type Step, type Task } from '../lib/planner';
+import { FOREVER, OPEN, startOfDay, type MsgLink, type Plan, type PlanKind, type Rsvp, type Step, type Task } from '../lib/planner';
+import { isRepeating, nextTaskDue, streakAfter } from '../lib/planextra';
 import { localTz, nextRemindAt, type Repeat } from '../lib/recur';
 
 /** Where a plan or task lives: my own planner, or a chat. */
@@ -24,7 +25,7 @@ const linkOf = (v: any): MsgLink | null => (v && typeof v.tabId === 'string' && 
 export function toPlan(id: string, roomId: string | null, d: DocumentData): Plan {
   return {
     id, roomId,
-    title: strOr(d.title, 'Plan'), emoji: strOr(d.emoji), kind: d.kind === 'movie' ? 'movie' : 'plan',
+    title: strOr(d.title, 'Plan'), emoji: strOr(d.emoji), kind: d.kind === 'movie' || d.kind === 'anniversary' ? d.kind : 'plan',
     startMs: num(d.startMs) ?? 0, endMs: num(d.endMs), allDay: d.allDay === true, tz: strOr(d.tz, 'UTC'),
     repeat: ['daily', 'weekly', 'monthly', 'yearly'].includes(d.repeat) ? d.repeat : null,
     place: strOr(d.place), note: strOr(d.note), mediaItemId: typeof d.mediaItemId === 'string' ? d.mediaItemId : null,
@@ -32,7 +33,14 @@ export function toPlan(id: string, roomId: string | null, d: DocumentData): Plan
     untilMs: num(d.untilMs) ?? 0, createdBy: strOr(d.createdBy), src: linkOf(d.src),
     options: Array.isArray(d.options) ? d.options.filter((x: unknown) => typeof x === 'number') : null,
     votes: d.votes && typeof d.votes === 'object' ? d.votes : {},
+    big: d.big === true, photoPath: typeof d.photoPath === 'string' ? d.photoPath : null,
+    checklist: stepsOf(d.checklist),
+    ratings: d.ratings && typeof d.ratings === 'object' ? d.ratings : {},
   };
+}
+
+function stepsOf(v: unknown): Step[] {
+  return Array.isArray(v) ? v.filter((s: any) => s && typeof s.text === 'string').map((s: any) => ({ text: s.text, done: s.done === true })) : [];
 }
 
 export function toTask(id: string, roomId: string | null, d: DocumentData): Task {
@@ -40,9 +48,11 @@ export function toTask(id: string, roomId: string | null, d: DocumentData): Task
     id, roomId,
     title: strOr(d.title, 'Task'), dueMs: num(d.dueMs), dueTime: d.dueTime === true, assignee: strOr(d.assignee),
     createdBy: strOr(d.createdBy), done: d.done === true, doneAt: num(d.doneAt), doneBy: typeof d.doneBy === 'string' ? d.doneBy : null,
-    steps: Array.isArray(d.steps) ? d.steps.filter((s: any) => s && typeof s.text === 'string').map((s: any) => ({ text: s.text, done: s.done === true })) : [],
+    steps: stepsOf(d.steps),
     planId: typeof d.planId === 'string' ? d.planId : null, src: linkOf(d.src), snoozedFrom: num(d.snoozedFrom),
     nudgedAtMs: d.nudgedAt?.toMillis ? d.nudgedAt.toMillis() : null, closedAtMs: num(d.closedAtMs) ?? OPEN,
+    everyDays: num(d.everyDays), weekdays: Array.isArray(d.weekdays) ? d.weekdays.filter((x: unknown) => typeof x === 'number') : null,
+    streak: num(d.streak) ?? 0, doneLog: Array.isArray(d.doneLog) ? d.doneLog.filter((x: unknown) => typeof x === 'number') : [],
   };
 }
 
@@ -56,6 +66,12 @@ export function watchPlans(s: Scope, fromMs: number, cb: (p: Plan[]) => void, on
 export function watchTasks(s: Scope, sinceMs: number, cb: (t: Task[]) => void, onError?: (e: Error) => void) {
   return onSnapshot(query(col(s, 'tasks'), where('closedAtMs', '>=', sinceMs)),
     (q) => cb(q.docs.map((d) => toTask(d.id, s.roomId, d.data({ serverTimestamps: 'estimate' })))), onError);
+}
+
+/** ⭐ Big plans in a chat (for the countdown banner). */
+export function watchBigPlans(roomId: string, cb: (p: Plan[]) => void, onError?: (e: Error) => void) {
+  return onSnapshot(query(collection(db, 'rooms', roomId, 'plans'), where('big', '==', true)),
+    (q) => cb(q.docs.map((d) => toPlan(d.id, roomId, d.data({ serverTimestamps: 'estimate' })))), onError);
 }
 
 /** One shared plan or task, live (for its card in the chat). null once deleted. */
@@ -72,11 +88,14 @@ export function watchOne(roomId: string, c: 'plans' | 'tasks', id: string, cb: (
 export interface PlanDraft {
   title: string;
   emoji: string;
-  kind: 'plan' | 'movie';
+  kind: PlanKind;
   startMs: number;
   endMs: number | null;
   allDay: boolean;
   repeat: Repeat | null;
+  /** ⭐ Show a countdown in the chat. */
+  big?: boolean;
+  checklist?: Step[];
   place: string;
   note: string;
   mediaItemId: string | null;
@@ -101,6 +120,9 @@ function planDoc(s: Scope, draft: PlanDraft, tz: string, existing?: Plan) {
     options: draft.options && draft.options.length ? draft.options.slice(0, 3).map(Math.round) : null,
     rsvp: existing ? existing.rsvp : (s.roomId ? { [s.uid]: 'in' } : {}),
     votes: existing ? existing.votes : (draft.options && s.roomId ? { [s.uid]: draft.options.slice(0, 3).map(Math.round) } : {}),
+    big: draft.big ?? existing?.big ?? draft.kind === 'anniversary',
+    checklist: (draft.checklist ?? existing?.checklist ?? []).slice(0, 20).map((x) => ({ text: x.text.slice(0, 120), done: x.done })),
+    photoPath: existing?.photoPath ?? null, ratings: existing?.ratings ?? {},
     ...derived(draft, tz),
     updatedAt: serverTimestamp(), updatedBy: s.uid,
   };
@@ -147,8 +169,17 @@ export async function vote(roomId: string, plan: Plan, uid: string, picks: numbe
   });
 }
 
+/** Change a few details of a plan in place (checklist, photo, ⭐). */
+export function patchPlan(s: Scope, planId: string, patch: { checklist?: Step[]; photoPath?: string | null; big?: boolean }) {
+  return updateDoc(doc(col(s, 'plans'), planId), { ...patch, updatedAt: serverTimestamp(), updatedBy: s.uid });
+}
+
+/** How was it? 1–5 stars, mine only. */
+export const ratePlan = (roomId: string, planId: string, uid: string, n: number) =>
+  updateDoc(doc(db, 'rooms', roomId, 'plans', planId), { [`ratings.${uid}`]: Math.max(1, Math.min(5, Math.round(n))), updatedAt: serverTimestamp(), updatedBy: uid });
+
 export function cardText(d: Pick<PlanDraft, 'title' | 'emoji' | 'kind'>): string {
-  const e = d.emoji || (d.kind === 'movie' ? '🎬' : '📅');
+  const e = d.emoji || (d.kind === 'movie' ? '🎬' : d.kind === 'anniversary' ? '💞' : '📅');
   return `${e} ${d.title.trim() || 'Plan'}`.slice(0, 200);
 }
 
@@ -162,10 +193,16 @@ export interface TaskDraft {
   steps: Step[];
   planId: string | null;
   src: MsgLink | null;
+  /** Repeating: every N days or on these weekdays. */
+  everyDays?: number | null;
+  weekdays?: number[] | null;
 }
 
 function taskDoc(s: Scope, d: TaskDraft) {
+  const days = d.weekdays && d.weekdays.length ? [...new Set(d.weekdays)].filter((x) => x >= 0 && x <= 6).sort() : null;
   return {
+    everyDays: days ? null : d.everyDays && d.everyDays > 0 ? Math.min(365, Math.round(d.everyDays)) : null,
+    weekdays: days,
     title: d.title.trim().slice(0, 200) || 'Task', dueMs: d.dueMs != null ? Math.round(d.dueMs) : null, dueTime: d.dueTime,
     assignee: s.roomId ? d.assignee : s.uid, steps: d.steps.slice(0, 20).map((x) => ({ text: x.text.slice(0, 120), done: x.done })),
     planId: d.planId, src: d.src, updatedAt: serverTimestamp(), updatedBy: s.uid,
@@ -177,7 +214,7 @@ export async function createTask(s: Scope, d: TaskDraft, tabId = 'general', opts
   const ref = doc(col(s, 'tasks'), id);
   const data = {
     ...taskDoc(s, d), createdBy: s.uid, createdAt: serverTimestamp(), done: false, doneAt: null, doneBy: null,
-    snoozedFrom: null, nudgedAt: null, closedAtMs: OPEN,
+    snoozedFrom: null, nudgedAt: null, closedAtMs: OPEN, streak: 0, doneLog: [],
   };
   const b = opts.batch || writeBatch(db);
   b.set(ref, data);
@@ -198,8 +235,16 @@ export const updateTask = (s: Scope, t: Task, d: TaskDraft) => updateDoc(doc(col
 
 export function setDone(s: Scope, t: Task, done: boolean) {
   const now = Date.now();
+  // A repeating task rolls on to its next day instead (and keeps its streak going).
+  if (done && isRepeating(t)) {
+    return updateDoc(doc(col(s, 'tasks'), t.id), {
+      dueMs: nextTaskDue(t, now), streak: streakAfter(t.streak, t.dueMs, now), doneLog: [...t.doneLog, now].slice(-30),
+      doneAt: now, doneBy: s.uid, snoozedFrom: null, updatedAt: serverTimestamp(), updatedBy: s.uid,
+    });
+  }
   return updateDoc(doc(col(s, 'tasks'), t.id), {
     done, doneAt: done ? now : null, doneBy: done ? s.uid : null, closedAtMs: done ? now : OPEN,
+    doneLog: done ? [...t.doneLog, now].slice(-30) : t.doneLog.filter((x) => x !== t.doneAt),
     updatedAt: serverTimestamp(), updatedBy: s.uid,
   });
 }
@@ -221,7 +266,8 @@ export const canNudge = (t: Task, me: string, now = Date.now()) =>
 
 // ---------------------------------------------------------------- settings
 
-export interface PlannerSettings { on: boolean; at: string; tz: string }
+/** Morning summary (on, at HH:MM) and the Sunday-evening week review. */
+export interface PlannerSettings { on: boolean; at: string; tz: string; review: boolean }
 const SETTINGS_KEY = 'hi.planner.settings';
 
 /** Morning summary is on at 8:00 by default. Written once per device (keeps the time zone current). */
@@ -229,12 +275,12 @@ export async function ensurePlannerSettings(uid: string): Promise<PlannerSetting
   const tz = localTz();
   try {
     const cached = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
-    if (cached && cached.uid === uid && cached.tz === tz) return cached.s;
+    if (cached && cached.uid === uid && cached.tz === tz && cached.s?.review != null) return cached.s;
   } catch { /* ignore */ }
   const snap = await getDoc(doc(db, 'users', uid));
   const cur = snap.data()?.planner;
-  const s: PlannerSettings = { on: cur?.on ?? true, at: typeof cur?.at === 'string' ? cur.at : '08:00', tz };
-  if (!cur || cur.tz !== tz) await setDoc(doc(db, 'users', uid), { planner: { ...(cur || {}), ...s } }, { merge: true });
+  const s: PlannerSettings = { on: cur?.on ?? true, at: typeof cur?.at === 'string' ? cur.at : '08:00', tz, review: cur?.review ?? true };
+  if (!cur || cur.tz !== tz || cur.review == null) await setDoc(doc(db, 'users', uid), { planner: { ...(cur || {}), ...s } }, { merge: true });
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ uid, tz, s })); } catch { /* ignore */ }
   return s;
 }

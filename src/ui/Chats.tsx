@@ -30,6 +30,7 @@ import { ensurePlannerSettings, usePlanner, type PlannerSettings } from '../data
 import { watchProfile } from '../data/profile';
 import { addDays, expand, isForMe, nextOf, startOfDay, timeOf, todaySummary, colourOf, type Plan, type Task } from '../lib/planner';
 import { PlannerScreen, useNow, type PlanContact } from './Planner';
+import { birthdayPlan, validBirthday, type Birthday } from '../lib/planextra';
 
 interface Props {
   user: User;
@@ -114,16 +115,23 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
   const reads = useMyReads(user.uid);
 
   // ---- planner: my plans + every chat's shared ones (small, filtered listeners)
-  const [planner, setPlanner] = useState(() => takePlanner());
-  useEffect(() => onPlannerRequest(() => { if (takePlanner()) setPlanner(true); }), []);
+  // null = closed; '1' = the planner; 'review' = the planner with the week review open.
+  const [planner, setPlanner] = useState<string | null>(() => takePlanner());
+  useEffect(() => onPlannerRequest(() => { const w = takePlanner(); if (w) setPlanner(w); }), []);
   const [planFrom, setPlanFrom] = useState(() => startOfDay(Date.now()));
   const [plannerSettings, setPlannerSettings] = useState<PlannerSettings | null>(null);
   useEffect(() => { ensurePlannerSettings(user.uid).then(setPlannerSettings).catch(() => {}); }, [user.uid]);
-  const names = usePartnerNames(partners.map((p) => p.uid));
+  const { names, birthdays } = usePartnerNames(partners.map((p) => p.uid));
   const planContacts: PlanContact[] = useMemo(() => partners.map((p) => ({
     roomId: p.roomId, uid: p.uid, name: displayName(contacts[p.uid]?.nickname, names[p.uid], '', 'Friend'),
   })), [partners, names, contacts]);
-  const plan = usePlanner(user.uid, partners.map((p) => p.roomId), planFrom);
+  const planLive = usePlanner(user.uid, partners.map((p) => p.roomId), planFrom);
+  // Contacts' birthdays (the ones they chose to share) show as yearly all-day plans.
+  const bdays = useMemo(() => planContacts.flatMap((c) => {
+    const b = birthdays[c.uid];
+    return b ? [birthdayPlan(c.uid, c.roomId, c.name, b)] : [];
+  }), [planContacts, birthdays]);
+  const plan = useMemo(() => (bdays.length ? { ...planLive, plans: [...planLive.plans, ...bdays] } : planLive), [planLive, bdays]);
   const nowMin = useNow();
   const chips = useMemo(() => rowChips(plan.plans, plan.tasks, user.uid, nowMin), [plan.plans, plan.tasks, user.uid, nowMin]);
 
@@ -138,7 +146,7 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
           <button type="button" class="icon-btn me-btn" onClick={() => setSheet({ kind: 'profile' })} aria-label="Your profile">
             <Avatar profile={profile} name={profile?.name || user.displayName || user.email || '?'} size={34} />
           </button>
-          <button type="button" class="pl-open-btn" onClick={() => setPlanner(true)} aria-label="Open your planner">📅 <span>Planner</span></button>
+          <button type="button" class="pl-open-btn" onClick={() => setPlanner('1')} aria-label="Open your planner">📅 <span>Planner</span></button>
           <ModeToggle uid={user.uid} />
           {rooms.length > 0 && (
             <button type="button" class="icon-btn" onClick={() => setSheet({ kind: 'search' })} aria-label="Search all chats"><SearchIcon size={20} /></button>
@@ -162,7 +170,7 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
             onTheirs={(roomId, name, note) => setSheet({ kind: 'note-reply', roomId, name, note })}
           />
 
-          {plan.ready && <TodayCard plans={plan.plans} tasks={plan.tasks} me={user.uid} now={nowMin} nameOf={(r) => planContacts.find((c) => c.roomId === r)?.name || ''} onOpen={() => setPlanner(true)} />}
+          {plan.ready && <TodayCard plans={plan.plans} tasks={plan.tasks} me={user.uid} now={nowMin} nameOf={(r) => planContacts.find((c) => c.roomId === r)?.name || ''} onOpen={() => setPlanner('1')} />}
 
           {invites.map((r) => {
             const existing = partnerOf.get(r.owner);
@@ -266,13 +274,13 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
         </SheetFrame>
       )}
       {planner && (
-        <PlannerScreen me={user.uid} contacts={planContacts} data={plan} settings={plannerSettings}
+        <PlannerScreen me={user.uid} contacts={planContacts} data={plan} settings={plannerSettings} initialView={planner === 'review' ? 'review' : 'day'}
           onRange={(ms) => setPlanFrom((cur) => (ms < cur ? ms : cur))}
-          onClose={() => { setPlanner(false); setPlanFrom(startOfDay(Date.now())); }}
+          onClose={() => { setPlanner(null); setPlanFrom(startOfDay(Date.now())); }}
           onToast={flash}
           onOpenChat={(roomId, src) => {
             if (src) requestJump({ roomId, tabId: src.tabId, msgId: src.msgId, atMs: 0 });
-            setPlanner(false);
+            setPlanner(null);
             onOpen(roomId);
           }} />
       )}
@@ -281,15 +289,26 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
   );
 }
 
-/** Profile names of the people I chat with (for the planner). */
-function usePartnerNames(uids: string[]): Record<string, string> {
+/** Profile names (and shared birthdays) of the people I chat with (for the planner). */
+function usePartnerNames(uids: string[]): { names: Record<string, string>; birthdays: Record<string, Birthday> } {
   const [names, setNames] = useState<Record<string, string>>({});
+  const [birthdays, setBirthdays] = useState<Record<string, Birthday>>({});
   const key = uids.join(',');
   useEffect(() => {
-    const offs = uids.map((u) => watchProfile(u, (p) => setNames((cur) => (cur[u] === (p?.name || '') ? cur : { ...cur, [u]: p?.name || '' }))));
+    const offs = uids.map((u) => watchProfile(u, (p) => {
+      setNames((cur) => (cur[u] === (p?.name || '') ? cur : { ...cur, [u]: p?.name || '' }));
+      const b = p?.birthday && validBirthday(p.birthday) ? p.birthday : null;
+      setBirthdays((cur) => {
+        const was = cur[u];
+        if ((!was && !b) || (was && b && was.m === b.m && was.d === b.d)) return cur;
+        const next = { ...cur };
+        if (b) next[u] = b; else delete next[u];
+        return next;
+      });
+    }));
     return () => offs.forEach((o) => o());
   }, [key]);
-  return names;
+  return { names, birthdays };
 }
 
 interface RowChips { next: number | null; forMe: number }

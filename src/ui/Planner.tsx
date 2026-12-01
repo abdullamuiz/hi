@@ -19,11 +19,18 @@ import { closeOverlay, forgetOverlay, openOverlay } from '../lib/overlay';
 import type { MediaItem } from '../types';
 import { BackIcon } from './icons';
 import { SheetFrame } from './SheetFrame';
+import { useLists, type PlanList } from '../data/lists';
+import { askHowItWas, isRepeating, liveStreak, taskRepeatLabel, type TaskRepeat } from '../lib/planextra';
+import {
+  BirthdaySettings, CantDecide, eveningFree, FeedSettings, FreeEvening, HowWasIt, ListSheet, ListsView, NewListSheet, PlanExtras,
+  repeatBadge, TaskRepeatPicker, WeekReviewSheet, type SpinOpt,
+} from './Planner2';
 
 /** Someone I share a chat with (a planner "calendar"). */
 export interface PlanContact { roomId: string; uid: string; name: string }
 
 export type PlannerView = 'day' | 'week' | 'month' | 'tasks';
+export type PlannerStart = PlannerView | 'review';
 
 const RSVP_LABEL: Record<Rsvp, string> = { in: "I'm in", maybe: 'Maybe', out: "Can't" };
 const RSVP_MARK: Record<Rsvp, string> = { in: '✓ in', maybe: '? maybe', out: '✕ can’t' };
@@ -81,7 +88,7 @@ interface ScreenProps {
   /** Open a chat (at a message, when given). */
   onOpenChat(roomId: string, src: MsgLink | null): void;
   onToast(t: string): void;
-  initialView?: PlannerView;
+  initialView?: PlannerStart;
 }
 
 type PSheet =
@@ -89,14 +96,22 @@ type PSheet =
   | { kind: 'new'; init?: NewInit }
   | { kind: 'plan'; occ: Occ }
   | { kind: 'task'; id: string }
-  | { kind: 'settings' };
+  | { kind: 'settings' }
+  | { kind: 'review' }
+  | { kind: 'list'; id: string; roomId: string | null }
+  | { kind: 'newlist'; roomId?: string | null }
+  | { kind: 'spin'; roomId: string | null; startMs?: number };
 
 /** My planner: my own plans and tasks plus everything shared in my chats. */
 export function PlannerScreen({ me, contacts, data, settings, onRange, onClose, onOpenChat, onToast, initialView = 'day' }: ScreenProps) {
-  const [view, setView] = useState<PlannerView>(initialView);
+  const [view, setView] = useState<PlannerView>(initialView === 'review' ? 'tasks' : initialView);
   const [day, setDay] = useState(() => startOfDay(Date.now()));
   const [month, setMonth] = useState(() => startOfMonth(Date.now()));
-  const [sheet, setSheet] = useState<PSheet>(null);
+  const [sheet, setSheet] = useState<PSheet>(initialView === 'review' ? { kind: 'review' } : null);
+  const [taskSub, setTaskSub] = useState<'tasks' | 'lists'>('tasks');
+  // Lists only listen while they're on screen (or something needs them).
+  const listsOn = (view === 'tasks' && taskSub === 'lists') || sheet?.kind === 'list' || sheet?.kind === 'spin' || sheet?.kind === 'new';
+  const { lists } = useLists(me, contacts.map((c) => c.roomId), listsOn);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useLayoutEffect(() => {
@@ -120,10 +135,11 @@ export function PlannerScreen({ me, contacts, data, settings, onRange, onClose, 
   useEffect(() => { onRange(Math.min(rangeFrom, startOfDay(Date.now()))); }, [rangeFrom]);
 
   const task = sheet?.kind === 'task' ? data.tasks.find((t) => t.id === sheet.id) || null : null;
-  const heading = view === 'tasks' ? 'Tasks'
-    : view === 'month' ? new Date(month).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+  const list = sheet?.kind === 'list' ? lists.find((l) => l.id === sheet.id && l.roomId === sheet.roomId) || null : null;
+  const heading = view === 'tasks' ? (taskSub === 'lists' ? 'Lists' : 'Tasks')
+    : view === 'month' ? monthHeading(month, now)
       : view === 'week' ? weekHeading(startOfWeek(day))
-        : new Date(day).toLocaleDateString(undefined, { month: 'long', ...(new Date(day).getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}) });
+        : new Date(day).toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(new Date(day).getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}) });
   const step = (n: number) => {
     if (view === 'month') setMonth(addMonths(month, n));
     else setDay(addDays(day, view === 'week' ? 7 * n : n));
@@ -136,6 +152,7 @@ export function PlannerScreen({ me, contacts, data, settings, onRange, onClose, 
         <div class="planner-row">
           <button type="button" class="back-btn" onClick={() => closeOverlay()} aria-label="Close planner"><BackIcon /></button>
           <h1 class="planner-h1">{heading}</h1>
+          {view === 'tasks' && <button type="button" class="chip-btn pl-today" onClick={() => setSheet({ kind: 'review' })}>🗓 Week</button>}
           {view !== 'tasks' && (<>
             <button type="button" class="icon-btn pl-nav" onClick={() => step(-1)} aria-label="Earlier">‹</button>
             <button type="button" class="chip-btn pl-today" onClick={today}>Today</button>
@@ -151,36 +168,77 @@ export function PlannerScreen({ me, contacts, data, settings, onRange, onClose, 
           ))}
         </div>
         {view === 'day' && <WeekStrip day={day} now={now} plans={data.plans} onPick={setDay} />}
+        {view === 'tasks' && (
+          <div class="pl-sub" role="tablist" aria-label="Tasks or lists">
+            {(['tasks', 'lists'] as const).map((k) => (
+              <button type="button" role="tab" key={k} aria-selected={taskSub === k} class={taskSub === k ? 'on' : ''} onClick={() => setTaskSub(k)}>{k === 'tasks' ? '✅ Tasks' : '📝 Lists'}</button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div class="planner-body">
         {!data.ready && <div class="fine center">Loading…</div>}
         {view === 'day' && <DayView day={day} now={now} me={me} data={data} nameOfRoom={nameOfRoom}
           onPlan={(occ) => setSheet({ kind: 'plan', occ })} onTask={(t) => setSheet({ kind: 'task', id: t.id })}
-          onToggle={(t) => toggleTask(me, t, onToast)} />}
+          onToggle={(t) => toggleTask(me, t, onToast)}
+          onSpin={() => setSheet({ kind: 'spin', roomId: contacts.length === 1 ? contacts[0].roomId : null, startMs: tonight(day) })} />}
         {view === 'week' && <WeekView start={startOfWeek(day)} now={now} data={data} nameOfRoom={nameOfRoom} me={me}
           onPlan={(occ) => setSheet({ kind: 'plan', occ })} onTask={(t) => setSheet({ kind: 'task', id: t.id })}
           onDay={(d) => { setDay(d); setView('day'); }} />}
         {view === 'month' && <MonthView month={month} now={now} selected={day} data={data} nameOfRoom={nameOfRoom} me={me}
           contacts={contacts} onSelect={setDay} onPlan={(occ) => setSheet({ kind: 'plan', occ })} onTask={(t) => setSheet({ kind: 'task', id: t.id })} />}
-        {view === 'tasks' && <TasksView me={me} now={now} tasks={data.tasks} nameOfRoom={nameOfRoom}
+        {view === 'tasks' && taskSub === 'lists' && <ListsView lists={lists} nameOfRoom={nameOfRoom}
+          onOpen={(l) => setSheet({ kind: 'list', id: l.id, roomId: l.roomId })} onNew={() => setSheet({ kind: 'newlist' })} />}
+        {view === 'tasks' && taskSub === 'tasks' && <TasksView me={me} now={now} tasks={data.tasks} nameOfRoom={nameOfRoom}
           onOpen={(t) => setSheet({ kind: 'task', id: t.id })} onToggle={(t) => toggleTask(me, t, onToast)}
           onSnooze={(t, s) => snoozeTask(scopeOf(me, t), t, snoozeTo(s, t, Date.now())).then(() => onToast(`Moved to ${SNOOZE_LABEL[s].toLowerCase()}`)).catch((e) => onToast(e.message))} />}
       </div>
 
-      <button type="button" class="pl-fab" onClick={() => setSheet({ kind: 'new', init: { mode: view === 'tasks' ? 'task' : 'plan', startMs: view === 'day' && !sameDay(day, now) ? day : undefined } })} aria-label="New plan or task">＋</button>
+      <button type="button" class="pl-fab" onClick={() => setSheet(view === 'tasks' && taskSub === 'lists' ? { kind: 'newlist' } : { kind: 'new', init: { mode: view === 'tasks' ? 'task' : 'plan', startMs: view === 'day' && !sameDay(day, now) ? day : undefined } })} aria-label={view === 'tasks' && taskSub === 'lists' ? 'New list' : 'New plan or task'}>＋</button>
 
       {sheet?.kind === 'new' && (
         <SheetFrame onClose={() => setSheet(null)} label="New">
-          <NewSheet me={me} contacts={contacts} plans={data.plans} init={sheet.init}
+          <NewSheet me={me} contacts={contacts} plans={data.plans} init={sheet.init} lists={lists}
             onDone={(msg) => { setSheet(null); if (msg) onToast(msg); }} />
+        </SheetFrame>
+      )}
+      {sheet?.kind === 'review' && (
+        <SheetFrame onClose={() => setSheet(null)} label="Your week">
+          <WeekReviewSheet me={me} data={data} nameOfRoom={nameOfRoom} onToast={onToast}
+            onPlan={(occ) => setSheet({ kind: 'plan', occ })} onTask={(t) => setSheet({ kind: 'task', id: t.id })} />
+        </SheetFrame>
+      )}
+      {sheet?.kind === 'newlist' && (
+        <SheetFrame onClose={() => setSheet(null)} label="New list">
+          <NewListSheet me={me} contacts={contacts}
+            onDone={(msg, id, roomId) => { setSheet(id ? { kind: 'list', id, roomId: roomId ?? null } : null); if (msg) onToast(msg); setTaskSub('lists'); setView('tasks'); }} />
+        </SheetFrame>
+      )}
+      {sheet?.kind === 'list' && list && (
+        <SheetFrame onClose={() => setSheet(null)} label={list.title}>
+          <ListSheet me={me} list={list} them={nameOfRoom(list.roomId)} onToast={onToast} onClose={() => setSheet(null)} />
+        </SheetFrame>
+      )}
+      {sheet?.kind === 'spin' && (
+        <SheetFrame onClose={() => setSheet(null)} label="Can’t decide?">
+          {!sheet.roomId && contacts.length > 1 && (
+            <div class="pl-pills pl-spin-who" role="group" aria-label="With">
+              <button type="button" class="pl-pill on">Just me</button>
+              {contacts.map((c) => <button type="button" key={c.roomId} class="pl-pill" onClick={() => setSheet({ ...sheet, roomId: c.roomId })}>{c.name}</button>)}
+            </div>
+          )}
+          <CantDecide key={sheet.roomId || '_'} me={me} roomId={sheet.roomId} lists={lists}
+            onChosen={(o, from) => setSheet({ kind: 'new', init: spinInit(o, from, sheet.roomId, sheet.startMs) })} />
         </SheetFrame>
       )}
       {sheet?.kind === 'plan' && (
         <SheetFrame onClose={() => setSheet(null)} label={sheet.occ.plan.title}>
-          <PlanDetail occ={sheet.occ} me={me} contact={sheet.occ.plan.roomId ? byRoom.get(sheet.occ.plan.roomId) || null : null}
+          <PlanDetail occ={liveOcc(sheet.occ, data.plans)} me={me} contact={sheet.occ.plan.roomId ? byRoom.get(sheet.occ.plan.roomId) || null : null}
             theirTz={sheet.occ.plan.roomId ? tzs[byRoom.get(sheet.occ.plan.roomId)?.uid || ''] : null} onToast={onToast}
-            onEdit={() => setSheet({ kind: 'new', init: { edit: sheet.occ.plan } })}
+            onEdit={() => setSheet({ kind: 'new', init: sheet.occ.plan.virtual
+              ? { mode: 'plan', roomId: sheet.occ.plan.roomId, startMs: sheet.occ.startMs, text: `Celebrate ${sheet.occ.plan.title}` }
+              : { edit: sheet.occ.plan } })}
             onOpenChat={sheet.occ.plan.roomId ? () => onOpenChat(sheet.occ.plan.roomId!, sheet.occ.plan.src) : undefined}
             onClose={() => setSheet(null)} />
         </SheetFrame>
@@ -194,19 +252,40 @@ export function PlannerScreen({ me, contacts, data, settings, onRange, onClose, 
       )}
       {sheet?.kind === 'settings' && (
         <SheetFrame onClose={() => setSheet(null)} label="Planner settings">
-          <SettingsSheet me={me} settings={settings} onDone={(m) => { setSheet(null); if (m) onToast(m); }} />
+          <SettingsSheet me={me} settings={settings} onToast={onToast} onDone={(m) => { setSheet(null); if (m) onToast(m); }} />
         </SheetFrame>
       )}
     </section>
   );
 }
 
-function weekHeading(start: number) {
+/** "Nov 30–Dec 6" (short, so it fits next to the arrows on a phone). */
+export function weekHeading(start: number) {
   const end = addDays(start, 6);
   const a = new Date(start);
   const b = new Date(end);
   const sameMonth = a.getMonth() === b.getMonth();
-  return `${a.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${b.toLocaleDateString(undefined, sameMonth ? { day: 'numeric' } : { month: 'short', day: 'numeric' })}`;
+  return `${a.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}–${b.toLocaleDateString(undefined, sameMonth ? { day: 'numeric' } : { month: 'short', day: 'numeric' })}`;
+}
+
+/** "December" this year, "Dec 2027" otherwise. */
+export function monthHeading(month: number, now: number) {
+  const sameYear = new Date(month).getFullYear() === new Date(now).getFullYear();
+  return new Date(month).toLocaleDateString(undefined, sameYear ? { month: 'long' } : { month: 'short', year: 'numeric' });
+}
+
+/** The open plan as it is now (its details change while the sheet is open). */
+const liveOcc = (o: Occ, plans: Plan[]): Occ => {
+  const p = plans.find((x) => x.id === o.plan.id && x.roomId === o.plan.roomId);
+  return p && p !== o.plan ? { ...o, plan: p } : o;
+};
+
+/** 7 PM on that day. */
+const tonight = (day: number) => { const d = new Date(day); d.setHours(19, 0, 0, 0); return d.getTime(); };
+
+/** What the wheel picked → a new plan (or movie time) with it filled in. */
+export function spinInit(o: SpinOpt, from: 'watch' | 'list', roomId: string | null, startMs?: number): NewInit {
+  return { mode: from === 'watch' ? 'movie' : 'plan', roomId, text: o.text, startMs, mediaId: o.mediaId || null, titleOnly: true };
 }
 
 export const scopeOf = (me: string, x: { roomId: string | null }): Scope => (x.roomId ? { uid: me, roomId: x.roomId } : { uid: me, roomId: null });
@@ -280,6 +359,7 @@ function TaskLine({ t, me, nameOfRoom, onOpen, onToggle, now }: { t: Task; me: s
           {t.roomId && <span>{assignLine(t, me, nameOfRoom(t.roomId))}</span>}
           {t.dueMs != null && !t.done && <span>{carriedLabel(t, now) || (t.dueTime ? whenLabel(t.dueMs, false, now) : whenLabel(t.dueMs, true, now))}</span>}
           {t.steps.length > 0 && <span>☰ {stepsLabel(t.steps)}</span>}
+          {isRepeating(t) && <span class="pl-repeat">{repeatBadge(t, now)}</span>}
         </span>
       </button>
     </div>
@@ -296,9 +376,9 @@ export function assignLine(t: Pick<Task, 'createdBy' | 'assignee' | 'done'>, me:
 
 const HOUR = 52;
 
-function DayView({ day, now, me, data, nameOfRoom, onPlan, onTask, onToggle }: {
+function DayView({ day, now, me, data, nameOfRoom, onPlan, onTask, onToggle, onSpin }: {
   day: number; now: number; me: string; data: PlannerData; nameOfRoom(r: string | null): string;
-  onPlan(o: Occ): void; onTask(t: Task): void; onToggle(t: Task): void;
+  onPlan(o: Occ): void; onTask(t: Task): void; onToggle(t: Task): void; onSpin(): void;
 }) {
   const occ = useMemo(() => expand(data.plans, day, addDays(day, 1)), [data.plans, day]);
   const allDay = occ.filter((o) => o.plan.allDay);
@@ -336,6 +416,7 @@ function DayView({ day, now, me, data, nameOfRoom, onPlan, onTask, onToggle }: {
         </div>
       </div>
       {!occ.length && <div class="pl-empty">Nothing planned{sameDay(day, now) ? ' today' : ''}. Tap ＋ to add something.</div>}
+      {sameDay(day, now) && data.ready && eveningFree(occ, now, day) && <FreeEvening onSpin={onSpin} />}
       {due.length > 0 && (
         <div class="pl-card">
           <div class="pl-label">Due {sameDay(day, now) ? 'today' : whenLabel(day, true, now).toLowerCase()}</div>
@@ -496,15 +577,23 @@ export interface NewInit {
   /** Locked to this chat (from inside a chat). */
   lockRoom?: boolean;
   tabId?: string;
+  /** From the wheel: a Watch list title. */
+  mediaId?: string | null;
+  /** The text is a title, not words to read a date from. */
+  titleOnly?: boolean;
 }
 
 /** New plan, movie time or task — with quick add ("Dinner with Sam Friday 7pm"). */
-export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
-  me: string; contacts: PlanContact[]; plans: Plan[]; init?: NewInit; onDone(msg: string | null): void;
+export function NewSheet({ me, contacts, plans, init = {}, lists = [], onDone }: {
+  me: string; contacts: PlanContact[]; plans: Plan[]; init?: NewInit; lists?: PlanList[]; onDone(msg: string | null): void;
 }) {
   const edit = init.edit || null;
   const editTask = init.editTask || null;
-  const [mode, setMode] = useState<'plan' | 'movie' | 'task'>(editTask ? 'task' : edit ? edit.kind : init.mode || 'plan');
+  const [mode, setMode] = useState<'plan' | 'movie' | 'task'>(editTask ? 'task' : edit ? (edit.kind === 'movie' ? 'movie' : 'plan') : init.mode || 'plan');
+  const [anniversary, setAnniversary] = useState(edit?.kind === 'anniversary');
+  const [big, setBig] = useState(edit?.big ?? false);
+  const [taskRep, setTaskRep] = useState<TaskRepeat>({ everyDays: editTask?.everyDays ?? null, weekdays: editTask?.weekdays ?? null });
+  const [spin, setSpin] = useState(false);
   const [text, setText] = useState(edit?.title || editTask?.title || init.text || '');
   const [roomId, setRoomId] = useState<string | null>(edit ? edit.roomId : editTask ? editTask.roomId : init.roomId ?? null);
   const start0 = edit?.startMs ?? editTask?.dueMs ?? init.startMs ?? null;
@@ -514,7 +603,7 @@ export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
   const [repeat, setRepeat] = useState<Repeat | null>(edit?.repeat ?? null);
   const [remind, setRemind] = useState<number | null>(edit ? edit.remind : 60);
   const [place, setPlace] = useState(edit?.place || '');
-  const [mediaId, setMediaId] = useState<string | null>(edit?.mediaItemId || null);
+  const [mediaId, setMediaId] = useState<string | null>(edit?.mediaItemId || init.mediaId || null);
   const [assignee, setAssignee] = useState<string>(editTask?.assignee || (init.roomId ? 'them' : me));
   const [steps, setStepsState] = useState<Step[]>(editTask?.steps || []);
   const [stepDraft, setStepDraft] = useState('');
@@ -525,7 +614,7 @@ export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [watch, setWatch] = useState<MediaItem[] | null>(null);
-  const titleOnly = useRef(!!(edit || editTask));
+  const titleOnly = useRef(!!(edit || editTask || init.titleOnly));
 
   const contact = roomId ? contacts.find((c) => c.roomId === roomId) || null : null;
   const them = contact?.name || 'them';
@@ -571,8 +660,11 @@ export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
     try {
       if (mode === 'task') {
         const who = !roomId ? me : assignee === 'them' ? contact!.uid : assignee === 'both' ? 'both' : assignee === me || assignee === 'me' ? me : assignee;
+        if (taskRep.weekdays && !taskRep.weekdays.length) { setErr('Pick the days it repeats on.'); setBusy(false); return; }
+        const repeating = !!(taskRep.everyDays || taskRep.weekdays?.length);
         const draft: TaskDraft = {
-          title, dueMs: date ? fromInputs(date, time || null) : null, dueTime: !!(date && time), assignee: who,
+          title, dueMs: date ? fromInputs(date, time || null) : repeating ? startOfDay(Date.now()) : null, dueTime: !!(date && time), assignee: who,
+          everyDays: taskRep.everyDays, weekdays: taskRep.weekdays,
           steps: stepDraft.trim() ? [...steps, { text: stepDraft.trim(), done: false }] : steps,
           planId: editTask?.planId || null, src: editTask?.src || init.src || null,
         };
@@ -584,10 +676,12 @@ export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
       const s0 = options ? options[0] : startMs;
       if (s0 == null) { setErr('Pick a day (or type one, like “Friday 7pm”).'); setBusy(false); return; }
       const item = watch?.find((w) => w.id === mediaId);
+      const ann = mode === 'plan' && anniversary;
       const draft: PlanDraft = {
-        title: item && mode === 'movie' && !text.trim() ? item.title : title, emoji: mode === 'movie' ? '🎬' : (edit?.emoji || ''), kind: mode,
-        startMs: s0, endMs: edit?.endMs != null && !options ? s0 + (edit.endMs - edit.startMs) : null, allDay: options ? false : allDay || !time,
-        repeat: options ? null : repeat, place: place.trim(), note: edit?.note || '', mediaItemId: mode === 'movie' ? mediaId : null,
+        title: item && mode === 'movie' && !text.trim() ? item.title : title, emoji: mode === 'movie' ? '🎬' : ann ? '💞' : (edit?.emoji === '💞' ? '' : edit?.emoji || ''),
+        kind: mode === 'movie' ? 'movie' : ann ? 'anniversary' : 'plan',
+        startMs: s0, endMs: edit?.endMs != null && !options ? s0 + (edit.endMs - edit.startMs) : null, allDay: ann || (options ? false : allDay || !time),
+        repeat: ann ? 'yearly' : options ? null : repeat, big: ann || big, place: place.trim(), note: edit?.note || '', mediaItemId: mode === 'movie' ? mediaId : null,
         remind, src: edit?.src || init.src || null, options,
       };
       if (edit) { await updatePlan(scope, edit, draft); onDone('Plan saved'); return; }
@@ -607,6 +701,17 @@ export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
     ? `${parsed.startMs != null ? whenLabel(parsed.startMs, parsed.allDay) : ''}${parsed.repeat ? ` · ${REPEAT_LABEL[parsed.repeat].toLowerCase()}` : ''}${parsed.contactName ? ` · with ${parsed.contactName}` : ''}`
     : '';
 
+  if (spin) {
+    return (
+      <CantDecide me={me} roomId={roomId} lists={lists} onChosen={(o: SpinOpt, from) => {
+        titleOnly.current = true;
+        setText(o.text);
+        if (from === 'watch') { setMode('movie'); setMediaId(o.mediaId || null); }
+        setSpin(false);
+      }} />
+    );
+  }
+
   return (
     <div class="pl-new">
       <div class="sheet-title">{edit ? 'Edit plan' : editTask ? 'Edit task' : 'New'}</div>
@@ -622,6 +727,7 @@ export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
         placeholder={mode === 'task' ? 'Try: Book tickets Thursday' : mode === 'movie' ? 'Movie night Friday 8pm' : 'Try: Dinner with Sam Friday 7pm'}
         onInput={(e) => setText(e.currentTarget.value)} />
       {preview && <div class="pl-parsed" aria-live="polite">✨ {preview}</div>}
+      {!edit && !editTask && mode !== 'task' && <button type="button" class="chip-btn pl-spin-btn" onClick={() => setSpin(true)}>🎡 Can’t decide? Spin for it</button>}
 
       {!init.lockRoom && contacts.length > 0 && (
         <div class="pl-field">
@@ -679,6 +785,12 @@ export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
             </select></label>
         </div>
       )}
+      {mode !== 'task' && (
+        <div class="pl-opts">
+          {mode === 'plan' && <label class="pl-toggle"><input type="checkbox" checked={anniversary} onChange={(e) => { setAnniversary(e.currentTarget.checked); if (e.currentTarget.checked) setAllDay(true); }} /> 💞 Anniversary (every year)</label>}
+          {!(mode === 'plan' && anniversary) && <label class="pl-toggle"><input type="checkbox" checked={big} onChange={(e) => setBig(e.currentTarget.checked)} /> ⭐ Big plan{roomId ? ' (countdown in the chat)' : ''}</label>}
+        </div>
+      )}
       {mode === 'plan' && (
         <label class="pl-field"><span class="field-label">Where (optional)</span>
           <input class="field" value={place} maxLength={200} placeholder="Place or link" onInput={(e) => setPlace(e.currentTarget.value)} /></label>
@@ -713,6 +825,7 @@ export function NewSheet({ me, contacts, plans, init = {}, onDone }: {
           </div>
         </div>
       )}
+      {mode === 'task' && <TaskRepeatPicker value={taskRep} onChange={setTaskRep} />}
       {mode === 'task' && (
         <div class="pl-field">
           <span class="field-label">Steps (optional)</span>
@@ -773,12 +886,20 @@ export function PlanDetail({ occ, me, contact, theirTz, onEdit, onOpenChat, onTo
         {tzLine && <div class="fine">🌍 {tzLine}</div>}
         {p.repeat && <div class="fine">🔁 {REPEAT_LABEL[p.repeat]}</div>}
         {p.remind != null && <div class="fine">🔔 {REMIND_LABEL(p.remind)}</div>}
-        {p.place && <div class="fine">📍 {/^https?:\/\//.test(p.place) ? <a href={p.place} target="_blank" rel="noopener">{p.place}</a> : p.place}</div>}
         {p.note && <div class="fine">{p.note}</div>}
       </div>
+      {p.virtual ? (
+        <div class="pl-actions">
+          <div class="fine center">From {contact?.name || 'their'} profile. 🎉</div>
+          <button type="button" class="btn-primary" onClick={onEdit}>Plan something</button>
+          {onOpenChat && <button type="button" class="btn-ghost" onClick={onOpenChat}>Open chat</button>}
+        </div>
+      ) : (<>
       {p.roomId && (
         <RsvpRow plan={p} me={me} them={contact?.name || 'They'} onToast={onToast} />
       )}
+      <HowWasIt plan={p} me={me} them={contact?.name || 'They'} msg={null} onToast={onToast} />
+      <PlanExtras plan={p} me={me} onToast={onToast} />
       <div class="pl-actions">
         <button type="button" class="btn-ghost" onClick={() => addToCalendar({ ...p, startMs: occ.startMs, endMs: p.endMs != null ? occ.endMs : null })}>Add to my calendar</button>
         <button type="button" class="btn-ghost" onClick={onEdit}>Edit</button>
@@ -789,6 +910,7 @@ export function PlanDetail({ occ, me, contact, theirTz, onEdit, onOpenChat, onTo
               Delete {p.repeat ? 'every time' : 'it'}{p.roomId ? ` (for both)` : ''}
             </button>}
       </div>
+      </>)}
     </div>
   );
 }
@@ -828,6 +950,7 @@ export function TaskDetail({ task: t, me, contact, onOpenChat, onToast, onClose 
         <div class="sheet-title">{t.title}</div>
         <div class="pl-detail-when">{t.done ? `Done${t.doneBy && t.doneBy !== me ? ` by ${contact?.name || 'them'}` : ''} ✓` : t.dueMs != null ? `Due ${whenLabel(t.dueMs, !t.dueTime)}` : 'Someday'}</div>
         {carriedLabel(t, now) && <div class="fine">⏮ {carriedLabel(t, now)}</div>}
+        {isRepeating(t) && <div class="fine">🔁 {taskRepeatLabel(t)}{liveStreak(t, now) >= 1 ? ` · 🔥 ${liveStreak(t, now)} in a row` : t.streak > 1 ? ' · streak ended, start a new one' : ''}</div>}
       </div>
       {(t.steps.length > 0 || !t.done) && (
         <div class="pl-steps">
@@ -845,7 +968,7 @@ export function TaskDetail({ task: t, me, contact, onOpenChat, onToast, onClose 
         </div>
       )}
       <div class="pl-actions">
-        <button type="button" class="btn-primary" onClick={() => { toggleTask(me, t, onToast); if (!t.done) onClose(); }}>{t.done ? 'Not done yet' : '✓ Done'}</button>
+        <button type="button" class="btn-primary" onClick={() => { toggleTask(me, t, onToast); if (!t.done && !isRepeating(t)) onClose(); }}>{t.done ? 'Not done yet' : isRepeating(t) ? '✓ Done for now' : '✓ Done'}</button>
         {!t.done && (
           <div class="pl-pills" role="group" aria-label="Move to">
             {(['tomorrow', 'weekend', 'nextweek', 'someday'] as Snooze[]).map((s) => (
@@ -865,16 +988,23 @@ export function TaskDetail({ task: t, me, contact, onOpenChat, onToast, onClose 
   );
 }
 
-function SettingsSheet({ me, settings, onDone }: { me: string; settings: PlannerSettings | null; onDone(m: string | null): void }) {
+function SettingsSheet({ me, settings, onDone, onToast }: { me: string; settings: PlannerSettings | null; onDone(m: string | null): void; onToast(t: string): void }) {
   const [on, setOn] = useState(settings?.on ?? true);
   const [at, setAt] = useState(settings?.at || '08:00');
+  const [review, setReview] = useState(settings?.review ?? true);
   return (
     <div class="pl-new">
       <div class="sheet-title">Planner</div>
       <label class="pl-toggle big"><input type="checkbox" checked={on} onChange={(e) => setOn(e.currentTarget.checked)} /> Morning summary</label>
       <div class="fine">One notification a day: today’s plans, tasks due, and what someone is waiting on you for. Nothing is sent on an empty day.</div>
       {on && <label class="pl-field"><span class="field-label">At</span><input type="time" class="field" value={at} step={900} onInput={(e) => setAt(e.currentTarget.value)} /></label>}
-      <button type="button" class="btn-primary" onClick={() => setPlannerSettings(me, { on, at: /^\d{2}:\d{2}$/.test(at) ? at : '08:00', tz: localTz() }).then(() => onDone('Saved')).catch((e) => onDone(e.message))}>Save</button>
+      <label class="pl-toggle big"><input type="checkbox" checked={review} onChange={(e) => setReview(e.currentTarget.checked)} /> Sunday week review</label>
+      <div class="fine">Sunday at 7 PM: what got done, what was missed, and what’s coming. One tap moves missed tasks to next week.</div>
+      <button type="button" class="btn-primary" onClick={() => setPlannerSettings(me, { on, at: /^\d{2}:\d{2}$/.test(at) ? at : '08:00', tz: localTz(), review }).then(() => onDone('Saved')).catch((e) => onDone(e.message))}>Save</button>
+      <hr class="pl-hr" />
+      <BirthdaySettings me={me} onToast={onToast} />
+      <hr class="pl-hr" />
+      <FeedSettings me={me} onToast={onToast} />
     </div>
   );
 }
@@ -904,6 +1034,9 @@ export function ChatPlannerPanel({ me, contact, self, data, onClose, onToast, on
   const tzs = useMemberTz(roomId ? [roomId] : []);
   const nameOfRoom = () => contact?.name || '';
   const task = sheet?.kind === 'task' ? data.tasks.find((t) => t.id === sheet.id) || null : null;
+  const { lists } = useLists(me, roomId ? [roomId] : [], true, !roomId);
+  const roomLists = lists.filter((l) => l.roomId === roomId);
+  const list = sheet?.kind === 'list' ? lists.find((l) => l.id === sheet.id) || null : null;
   return (
     <section class="media-panel planner-panel" aria-label="Planner">
       <div class="media-top">
@@ -929,18 +1062,38 @@ export function ChatPlannerPanel({ me, contact, self, data, onClose, onToast, on
             {g.tasks.map((t) => <TaskLine key={t.id} t={t} me={me} now={now} nameOfRoom={nameOfRoom} onOpen={() => setSheet({ kind: 'task', id: t.id })} onToggle={() => toggleTask(me, t, onToast)} />)}
           </div>
         ))}
+        <div class="media-label">Lists</div>
+        <ListsView lists={roomLists} nameOfRoom={nameOfRoom} onOpen={(l) => setSheet({ kind: 'list', id: l.id, roomId: l.roomId })} onNew={() => setSheet({ kind: 'newlist', roomId })} />
+        <button type="button" class="chip-btn pl-spin-btn" onClick={() => setSheet({ kind: 'spin', roomId })}>🎡 Can’t decide? Spin for it</button>
       </div>
       <div class="media-add">
         <button type="button" class="btn-primary pl-new-btn" onClick={() => setSheet({ kind: 'new', init: { roomId, lockRoom: true, tabId } })}>＋ New plan or task</button>
       </div>
       {sheet?.kind === 'new' && (
         <SheetFrame onClose={() => setSheet(null)} label="New">
-          <NewSheet me={me} contacts={contact ? [contact] : []} plans={data.plans} init={sheet.init} onDone={(m) => { setSheet(null); if (m) onToast(m); }} />
+          <NewSheet me={me} contacts={contact ? [contact] : []} plans={data.plans} init={sheet.init} lists={lists} onDone={(m) => { setSheet(null); if (m) onToast(m); }} />
+        </SheetFrame>
+      )}
+      {sheet?.kind === 'newlist' && (
+        <SheetFrame onClose={() => setSheet(null)} label="New list">
+          <NewListSheet me={me} contacts={contact ? [contact] : []} roomId={roomId}
+            onDone={(m, id, r) => { setSheet(id ? { kind: 'list', id, roomId: r ?? null } : null); if (m) onToast(m); }} />
+        </SheetFrame>
+      )}
+      {sheet?.kind === 'list' && list && (
+        <SheetFrame onClose={() => setSheet(null)} label={list.title}>
+          <ListSheet me={me} list={list} them={contact?.name || 'them'} onToast={onToast} onClose={() => setSheet(null)} />
+        </SheetFrame>
+      )}
+      {sheet?.kind === 'spin' && (
+        <SheetFrame onClose={() => setSheet(null)} label="Can’t decide?">
+          <CantDecide me={me} roomId={roomId} lists={lists}
+            onChosen={(o, from) => setSheet({ kind: 'new', init: { ...spinInit(o, from, roomId), lockRoom: true, tabId } })} />
         </SheetFrame>
       )}
       {sheet?.kind === 'plan' && (
         <SheetFrame onClose={() => setSheet(null)} label={sheet.occ.plan.title}>
-          <PlanDetail occ={sheet.occ} me={me} contact={contact} theirTz={contact ? tzs[contact.uid] : null} onToast={onToast}
+          <PlanDetail occ={liveOcc(sheet.occ, data.plans)} me={me} contact={contact} theirTz={contact ? tzs[contact.uid] : null} onToast={onToast}
             onEdit={() => setSheet({ kind: 'new', init: { edit: sheet.occ.plan, lockRoom: true } })}
             onOpenChat={sheet.occ.plan.src ? () => { const s = sheet.occ.plan.src!; setSheet(null); onJump(s); } : undefined}
             onClose={() => setSheet(null)} />
@@ -983,9 +1136,9 @@ export function VoteCard({ plan, me, them, members, onToast }: { plan: Plan; me:
 // =============================================================== chat card
 
 /** A plan or task card in the chat, kept live from its doc. */
-export function PlannerCard({ roomId, planId, taskId, mine, me, them, themUid, theirTz, fallback, onToast, onOpen }: {
+export function PlannerCard({ roomId, planId, taskId, mine, me, them, themUid, theirTz, fallback, msg, onToast, onOpen }: {
   roomId: string; planId?: string; taskId?: string; mine: boolean; me: string; them: string; themUid: string; theirTz: string | null;
-  fallback: string; onToast(t: string): void; onOpen(): void;
+  fallback: string; msg?: { tabId: string; msgId: string }; onToast(t: string): void; onOpen(): void;
 }) {
   const [doc_, setDoc_] = useState<Plan | Task | null | undefined>(undefined);
   useEffect(() => watchOne(roomId, planId ? 'plans' : 'tasks', (planId || taskId)!, setDoc_), [roomId, planId, taskId]);
@@ -1003,11 +1156,16 @@ export function PlannerCard({ roomId, planId, taskId, mine, me, them, themUid, t
         <button type="button" class="pl-cm-open" onClick={onOpen}>
           <div class="pl-cm-kind">{p.kind === 'movie' ? '🎬 Movie time' : '📅 Plan'}{p.repeat ? ` · 🔁 ${REPEAT_LABEL[p.repeat].toLowerCase()}` : ''}</div>
           <div class="pl-cm-title">{p.emoji && p.kind !== 'movie' ? `${p.emoji} ` : ''}{p.title}</div>
-          <div class="pl-cm-sub">{whenLabel(at, p.allDay)}{p.place ? ` · ${p.place}` : ''}</div>
+          <div class="pl-cm-sub">{whenLabel(at, p.allDay)}{p.place ? ` · 📍 ${p.place}` : ''}</div>
           {tzLine && <div class="pl-cm-sub">🌍 {tzLine}</div>}
+          {p.checklist.length > 0 && <div class="pl-cm-sub">☑︎ {p.checklist.filter((c) => c.done).length}/{p.checklist.length} on the checklist</div>}
         </button>
-        <RsvpRow plan={p} me={me} them={them} onToast={onToast} />
-        <button type="button" class="pl-cm-cal" onClick={() => addToCalendar({ ...p, startMs: at, endMs: p.endMs != null ? at + (p.endMs - p.startMs) : null })}>Add to my calendar</button>
+        {askHowItWas(p, Date.now()) || p.ratings[me]
+          ? <HowWasIt plan={p} me={me} them={them} msg={msg || null} onToast={onToast} />
+          : (<>
+            <RsvpRow plan={p} me={me} them={them} onToast={onToast} />
+            <button type="button" class="pl-cm-cal" onClick={() => addToCalendar({ ...p, startMs: at, endMs: p.endMs != null ? at + (p.endMs - p.startMs) : null })}>Add to my calendar</button>
+          </>)}
       </div>
     );
   }
@@ -1017,7 +1175,7 @@ export function PlannerCard({ roomId, planId, taskId, mine, me, them, themUid, t
   return (
     <div class={cls}>
       <button type="button" class="pl-cm-open" onClick={onOpen}>
-        <div class="pl-cm-kind">✅ {t.done ? 'Done' : forMe && t.createdBy !== me ? 'Task for you' : t.assignee === 'both' ? 'Task for both of you' : `Task · ${assignLine(t, me, them)}`}</div>
+        <div class="pl-cm-kind">✅ {t.done ? 'Done' : forMe && t.createdBy !== me ? 'Task for you' : t.assignee === 'both' ? 'Task for both of you' : `Task · ${assignLine(t, me, them)}`}{isRepeating(t) ? ` · ${repeatBadge(t, Date.now())}` : ''}</div>
         <div class={`pl-cm-title${t.done ? ' struck' : ''}`}>{t.title}</div>
         <div class="pl-cm-sub">
           {t.done ? `${t.doneBy === me ? 'You' : them} finished it ✓` : t.dueMs != null ? `Due ${whenLabel(t.dueMs, !t.dueTime)}` : 'No due date'}

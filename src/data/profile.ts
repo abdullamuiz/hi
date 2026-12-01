@@ -15,6 +15,8 @@ export interface Profile {
   photo: string | null;
   about: string;
   note: Note | null;
+  /** Shared by them: day and month only. */
+  birthday?: { m: number; d: number } | null;
 }
 
 /** users/{me}/contacts/{uid} — private to me. */
@@ -42,6 +44,7 @@ function toProfile(uid: string, d: any): Profile {
     name: typeof d?.name === 'string' ? d.name : '',
     photo: typeof d?.photo === 'string' ? d.photo : null,
     about: typeof d?.about === 'string' ? d.about : '',
+    birthday: d?.birthday && typeof d.birthday.m === 'number' && typeof d.birthday.d === 'number' ? { m: d.birthday.m, d: d.birthday.d } : null,
     note: n && typeof n === 'object'
       ? { text: String(n.text || ''), emoji: String(n.emoji || ''), atMs: n.at && typeof n.at.toMillis === 'function' ? n.at.toMillis() : null }
       : null,

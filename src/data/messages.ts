@@ -119,7 +119,8 @@ export async function sendPhoto(roomId: string, tabId: string, uid: string, file
       thumb && thumbPath ? uploadBytes(ref(storage, thumbPath), thumb.blob, meta).then(() => { thumbSaved = thumbPath; }) : null,
     ]);
   } catch (e) { throw friendlyStorageError(e, 'Photos'); }
-  return sendPhotoDoc(thumbSaved);
+  await sendPhotoDoc(thumbSaved);
+  return { id, path };
 
   async function sendPhotoDoc(thumb: string | null = null) {
     const b = writeBatch(db);

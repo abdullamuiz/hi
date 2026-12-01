@@ -7,7 +7,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onDocumentCreated, onDocumentDeleted, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { fetchPreview } from './og.js';
 import { notificationBody, openUrl, threadBody } from './notify.js';
@@ -16,7 +16,8 @@ import { accountPlan } from './account.js';
 import { sendInvitePushes } from './invites.js';
 import { mediaPatch, mediaPushBody } from './media.js';
 import { alertPayload, alertTargets, emailApprovalOk, Refused, signOutOthersPlan, tokensOfDevice, type DeviceDoc, type TokenDoc } from './devices.js';
-import { dayBounds, nudgeTarget, plansToday, reminderPush, reminderRecipients, rollReminder, summaryDue, summaryPush, taskEvent, tasksDue } from './planner.js';
+import { birthdayHeadsUp, dayBounds, nudgeTarget, plansToday, reminderPush, reminderRecipients, reviewDue, reviewPush, rollReminder, summaryDue, summaryPush, taskEvent, tasksDue, weekCounts } from './planner.js';
+import { feedIcs, feedPlans, parseFeedPath, sameKey, type FeedPlan } from './feed.js';
 import { dayKeyIn, due, expiryMs, isMuted, isQuiet, scheduledToMessage, summaryText, urgentDecision, type Held } from './delivery.js';
 
 initializeApp();
@@ -315,10 +316,21 @@ async function sendPlanReminders(now: number): Promise<number> {
 export const plannerSummary = onSchedule({ schedule: 'every 15 minutes', timeoutSeconds: 120 }, async () => {
   const db = getFirestore();
   const now = Date.now();
-  const users = await db.collection('users').where('planner.on', '==', true).get();
+  // Morning summary on, or the Sunday review on (either can be switched off on its own).
+  const [withSummary, withReview] = await Promise.all([
+    db.collection('users').where('planner.on', '==', true).get(),
+    db.collection('users').where('planner.review', '==', true).get(),
+  ]);
+  const users = [...new Map([...withSummary.docs, ...withReview.docs].map((d) => [d.id, d])).values()];
   let sent = 0;
-  for (const u of users.docs) {
+  for (const u of users) {
     const s = u.data().planner;
+    // Sunday evening: the week review (its own push, its own switch).
+    const week = reviewDue(s, now);
+    if (week && !isQuiet(now, u.data().quiet)) {
+      await u.ref.set({ planner: { lastReview: week } }, { merge: true });
+      await sendWeekReview(u.id, s.tz || 'UTC', now).then((ok) => { if (ok) sent++; }).catch((e) => logger.warn('week review failed', { uid: u.id, error: String(e) }));
+    }
     const day = summaryDue(s, now);
     if (!day) continue;
     const uid = u.id;
@@ -334,9 +346,18 @@ export const plannerSummary = onSchedule({ schedule: 'every 15 minutes', timeout
       let plans = plansToday(mine.docs.map((d) => d.data()), now, tz);
       let tasks = tasksDue(myTasks.docs.map((d) => ({ ...d.data(), assignee: uid })), uid, now, tz).length;
       let waiting: { name: string; title: string } | null = null;
+      const extra: string[] = [];
       const rooms = await db.collection('rooms').where('members', 'array-contains', uid).get();
       for (const r of rooms.docs) {
         if (r.data().left != null || r.data().self === true) continue;
+        // A contact's birthday a week from today (only if they share it on their profile).
+        const partner = (r.data().members || []).find((m: string) => m !== uid);
+        if (partner) {
+          const prof = (await db.doc(`profiles/${partner}`).get()).data();
+          const nick = (await db.doc(`users/${uid}/contacts/${partner}`).get()).data()?.nickname;
+          const line = birthdayHeadsUp(String(nick || prof?.name || 'A friend').split(/\s+/)[0], prof?.birthday, now, tz);
+          if (line) extra.push(line);
+        }
         const rp = await r.ref.collection('plans').where('untilMs', '>=', start).get();
         plans += plansToday(rp.docs.map((d) => d.data()).filter((p) => p.rsvp?.[uid] !== 'out'), now, tz);
         const rt = await r.ref.collection('tasks').where('closedAtMs', '>=', OPEN).get();
@@ -348,7 +369,7 @@ export const plannerSummary = onSchedule({ schedule: 'every 15 minutes', timeout
           waiting = { name: String(who?.name || 'Someone').split(/\s+/)[0], title: String(theirs.title || '') };
         }
       }
-      const msg = summaryPush(plans, tasks, waiting);
+      const msg = summaryPush(plans, tasks, waiting, extra);
       if (!msg) continue;
       await pushTo(uid, { ...msg, tag: 'planner-summary', url: './?planner=1', planner: '1' });
       sent++;
@@ -357,6 +378,67 @@ export const plannerSummary = onSchedule({ schedule: 'every 15 minutes', timeout
     }
   }
   if (sent) logger.info('planner summaries', { sent });
+});
+
+/** "🗓 Your week: 5 done · 2 missed · 3 coming up". false when there's nothing to say. */
+async function sendWeekReview(uid: string, tz: string, now: number): Promise<boolean> {
+  const db = getFirestore();
+  const since = now - 15 * 86_400_000;
+  const [start] = dayBounds(now, tz);
+  const all: any[] = [];
+  let coming = 0;
+  const countComing = (docs: FirebaseFirestore.QueryDocumentSnapshot[]) => {
+    for (let i = 1; i <= 7; i++) coming += plansToday(docs.map((d) => d.data()), start + i * 86_400_000 + 3_600_000, tz);
+  };
+  const mine = await db.collection(`users/${uid}/tasks`).where('closedAtMs', '>=', since).get();
+  all.push(...mine.docs.map((d) => ({ ...d.data(), assignee: uid })));
+  countComing((await db.collection(`users/${uid}/plans`).where('untilMs', '>=', start).get()).docs);
+  const rooms = await db.collection('rooms').where('members', 'array-contains', uid).get();
+  for (const r of rooms.docs) {
+    if (r.data().left != null || r.data().self === true) continue;
+    all.push(...(await r.ref.collection('tasks').where('closedAtMs', '>=', since).get()).docs.map((d) => d.data()));
+    countComing((await r.ref.collection('plans').where('untilMs', '>=', start).get()).docs);
+  }
+  const { done, missed } = weekCounts(all, uid, now, tz);
+  const msg = reviewPush(done, missed, coming);
+  if (!msg) return false;
+  await pushTo(uid, { ...msg, tag: 'planner-review', url: './?planner=review', planner: 'review' });
+  return true;
+}
+
+/**
+ * The calendar subscription link: /feed/{uid}/{key}.ics (the site forwards it here). The key is
+ * a secret only its owner can read (users/{uid}/private/feed); a wrong or old key gets a 404.
+ */
+export const plannerFeed = onRequest({ cors: false, timeoutSeconds: 60, memory: '256MiB' }, async (req, res) => {
+  const who = parseFeedPath(req.path || '', req.query as Record<string, unknown>);
+  if (!who || req.method !== 'GET') { res.status(404).send('Not found'); return; }
+  const db = getFirestore();
+  const stored = (await db.doc(`users/${who.uid}/private/feed`).get()).data()?.key;
+  if (typeof stored !== 'string' || !sameKey(stored, who.key)) { res.status(404).send('Not found'); return; }
+  const now = Date.now();
+  const from = now - 60 * 86_400_000;
+  const plans: FeedPlan[] = [];
+  const names: Record<string, string> = {};
+  (await db.collection(`users/${who.uid}/plans`).where('untilMs', '>=', from).get()).docs
+    .forEach((d) => plans.push({ id: d.id, roomId: null, ...(d.data() as any) }));
+  const rooms = await db.collection('rooms').where('members', 'array-contains', who.uid).get();
+  for (const r of rooms.docs) {
+    if (r.data().left != null) continue;
+    const rp = await r.ref.collection('plans').where('untilMs', '>=', from).get();
+    if (!rp.size) continue;
+    const partner = (r.data().members || []).find((m: string) => m !== who.uid);
+    if (partner) {
+      const nick = (await db.doc(`users/${who.uid}/contacts/${partner}`).get()).data()?.nickname;
+      const prof = nick ? null : (await db.doc(`profiles/${partner}`).get()).data();
+      names[r.id] = String(nick || prof?.name || '').split(/\s+/)[0];
+    }
+    rp.docs.forEach((d) => plans.push({ id: d.id, roomId: r.id, ...(d.data() as any) }));
+  }
+  res.set('Content-Type', 'text/calendar; charset=utf-8');
+  res.set('Cache-Control', 'private, max-age=900');
+  res.set('Content-Disposition', 'inline; filename="hi-planner.ics"');
+  res.status(200).send(feedIcs(feedPlans(plans, who.uid), now, names));
 });
 
 /** A shared task: 👋 nudges go to the assignee; "Sam finished ✓ Book tickets" to whoever assigned it. */

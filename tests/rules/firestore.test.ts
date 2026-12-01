@@ -1530,6 +1530,74 @@ describe('planner', () => {
     await assertFails(setDoc(doc(msgs(alice()), 'card4'), { uid: 'alice', kind: 'plan', text: 'x', planId: 'p9', taskId: 't9', createdAt: serverTimestamp() }));
   });
 
+  it('keeps plan details in shape: photo in this chat, my own stars, a short checklist', async () => {
+    await seedRoom();
+    await assertSucceeds(setDoc(planRef(alice(), 'd1'), planData('alice', { big: true, checklist: [{ text: 'Charger', done: false }], photoPath: null, ratings: {} })));
+    await assertSucceeds(updateDoc(planRef(bob(), 'd1'), { photoPath: `rooms/${ROOM}/photos/bob/plan-d1-x.jpg`, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob(), 'd1'), { photoPath: 'rooms/other/photos/bob/x.jpg', updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertSucceeds(updateDoc(planRef(bob(), 'd1'), { 'ratings.bob': 5, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob(), 'd1'), { 'ratings.alice': 1, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob(), 'd1'), { 'ratings.bob': 9, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob(), 'd1'), { checklist: Array.from({ length: 21 }, () => ({ text: 'x', done: false })), updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(planRef(bob(), 'd1'), { big: 'yes', updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    // Anniversaries are a kind; a new plan can't arrive with stars already on it.
+    await assertSucceeds(setDoc(planRef(alice(), 'd2'), planData('alice', { kind: 'anniversary', repeat: 'yearly', allDay: true })));
+    await assertFails(setDoc(planRef(alice(), 'd3'), planData('alice', { ratings: { alice: 5 } })));
+    // Personal plans have no photos (they'd be stored with a chat's photos).
+    await assertFails(setDoc(doc(alice(), 'users', 'alice', 'plans', 'pp'), planData('alice', { rsvp: {}, photoPath: `rooms/${ROOM}/photos/alice/x.jpg` })));
+  });
+
+  it('lets repeating tasks keep a streak', async () => {
+    await seedRoom();
+    await assertSucceeds(setDoc(taskRef(alice(), 'r1'), taskData('alice', 'both', { everyDays: 3, weekdays: null, streak: 0, doneLog: [] })));
+    await assertSucceeds(updateDoc(taskRef(bob(), 'r1'), { dueMs: 5, streak: 1, doneLog: [4], doneAt: 4, doneBy: 'bob', updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(taskRef(bob(), 'r1'), { everyDays: 0, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(taskRef(bob(), 'r1'), { streak: -1, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertFails(updateDoc(taskRef(bob(), 'r1'), { doneLog: Array.from({ length: 31 }, (_, i) => i), updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertSucceeds(setDoc(taskRef(alice(), 'r2'), taskData('alice', 'bob', { everyDays: null, weekdays: [1, 4] })));
+    await assertFails(setDoc(taskRef(alice(), 'r3'), taskData('alice', 'bob', { weekdays: [] })));
+  });
+
+  it('shares lists with members; personal lists stay private', async () => {
+    await seedRoom();
+    const list = (uid: string, extra: Record<string, unknown> = {}) => ({
+      title: 'Groceries', emoji: '🛒', createdBy: uid, createdAt: serverTimestamp(), items: {}, updatedAt: serverTimestamp(), updatedBy: uid, ...extra,
+    });
+    const ref = (db: Firestore, id = 'l1') => doc(db, 'rooms', ROOM, 'lists', id);
+    await assertSucceeds(setDoc(ref(alice()), list('alice')));
+    await assertFails(setDoc(ref(alice(), 'l2'), list('bob')));
+    await assertFails(setDoc(ref(eve(), 'l3'), list('eve')));
+    await assertFails(getDoc(ref(eve())));
+    await assertSucceeds(updateDoc(ref(bob()), { 'items.i1': { text: 'Milk', done: false, by: 'bob', doneBy: null, order: 1 }, updatedAt: serverTimestamp(), updatedBy: 'bob' }));
+    await assertSucceeds(updateDoc(ref(alice()), { 'items.i1.done': true, 'items.i1.doneBy': 'alice', updatedAt: serverTimestamp(), updatedBy: 'alice' }));
+    await assertFails(updateDoc(ref(alice()), { title: '', updatedAt: serverTimestamp(), updatedBy: 'alice' }));
+    await assertFails(updateDoc(ref(alice()), { createdBy: 'bob', updatedAt: serverTimestamp(), updatedBy: 'alice' }));
+    await assertFails(updateDoc(ref(alice()), { secret: 1, updatedAt: serverTimestamp(), updatedBy: 'alice' }));
+    await assertSucceeds(deleteDoc(ref(bob())));
+    // Mine only.
+    await assertSucceeds(setDoc(doc(alice(), 'users', 'alice', 'lists', 'm1'), list('alice')));
+    await assertFails(getDoc(doc(bob(), 'users', 'alice', 'lists', 'm1')));
+    await assertFails(setDoc(doc(bob(), 'users', 'alice', 'lists', 'm2'), list('bob')));
+  });
+
+  it('keeps the calendar link key private and well formed', async () => {
+    const key = 'a'.repeat(32);
+    await assertSucceeds(setDoc(doc(alice(), 'users', 'alice', 'private', 'feed'), { key, createdAt: serverTimestamp() }));
+    await assertSucceeds(getDoc(doc(alice(), 'users', 'alice', 'private', 'feed')));
+    await assertFails(getDoc(doc(bob(), 'users', 'alice', 'private', 'feed')));
+    await assertFails(setDoc(doc(alice(), 'users', 'alice', 'private', 'feed'), { key: 'short', createdAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(alice(), 'users', 'alice', 'private', 'other'), { key, createdAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(bob(), 'users', 'alice', 'private', 'feed'), { key, createdAt: serverTimestamp() }));
+  });
+
+  it('shares a birthday on the profile as day and month only', async () => {
+    const prof = (extra: Record<string, unknown>) => ({ name: 'Alice', updatedAt: serverTimestamp(), ...extra });
+    await assertSucceeds(setDoc(doc(alice(), 'profiles', 'alice'), prof({ birthday: { m: 2, d: 29 } })));
+    await assertFails(setDoc(doc(alice(), 'profiles', 'alice'), prof({ birthday: { m: 2, d: 29, y: 1990 } })));
+    await assertFails(setDoc(doc(alice(), 'profiles', 'alice'), prof({ birthday: { m: 13, d: 1 } })));
+    await assertSucceeds(setDoc(doc(alice(), 'profiles', 'alice'), prof({ birthday: null })));
+  });
+
   it('lets a member record their time zone', async () => {
     await seedRoom();
     await assertSucceeds(setDoc(doc(bob(), 'rooms', ROOM, 'members', 'bob'), { uid: 'bob', tz: 'Europe/London' }, { merge: true }));
