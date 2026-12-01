@@ -243,3 +243,32 @@ describe('tasks', () => {
     expect(s.fromThem).toBe(1);
   });
 });
+
+import { countdown as _cd, nextUp as _nu } from '../../src/lib/planner';
+describe('Today card: next up', () => {
+  const mk = (id: string, s: number, e: number, extra: any = {}) => ({ plan: { id, allDay: false, options: null, rsvp: {}, ...extra }, startMs: s, endMs: e }) as any;
+  const now = 1_000_000_000_000;
+  it('counts down', () => {
+    expect(_cd(25 * 60_000)).toBe('25m');
+    expect(_cd(135 * 60_000)).toBe('2h 15m');
+    expect(_cd(120 * 60_000)).toBe('2h');
+    expect(_cd((31 * 60) * 60_000)).toBe('1d 7h');
+    expect(_cd(10_000)).toBe('1m');
+  });
+  it('prefers what is on now, else the soonest start', () => {
+    const later = mk('a', now + 3_600_000, now + 7_200_000);
+    const soon = mk('b', now + 600_000, now + 1_200_000);
+    expect(_nu([later, soon], now)?.occ.plan.id).toBe('b');
+    const live = mk('c', now - 600_000, now + 600_000);
+    expect(_nu([later, soon, live], now)).toMatchObject({ live: true });
+  });
+  it('skips all-day, past, votes and ones I can’t make', () => {
+    const items = [
+      mk('allday', now + 1000, now + 2000, { allDay: true }),
+      mk('past', now - 7200_000, now - 3600_000),
+      mk('vote', now + 1000, now + 2000, { options: [1] }),
+      mk('out', now + 1000, now + 2000, { rsvp: { me: 'out' } }),
+    ];
+    expect(_nu(items, now, 'me')).toBeNull();
+  });
+});

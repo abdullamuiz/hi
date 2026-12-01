@@ -304,6 +304,30 @@ export function todaySummary(occ: Occ[], tasks: Task[], me: string, now: number)
   };
 }
 
+/** The plan happening now, or the next one to start (timed plans only; votes and ones I said I can't make are skipped). */
+export function nextUp(occ: Occ[], now: number, me = ''): { occ: Occ; live: boolean } | null {
+  let best: Occ | null = null;
+  let live = false;
+  for (const o of occ) {
+    if (o.plan.allDay || o.plan.options || (me && o.plan.rsvp?.[me] === 'out')) continue;
+    const isLive = o.startMs <= now && o.endMs > now;
+    if (!isLive && o.startMs <= now) continue;
+    if (isLive && (!live || !best || o.endMs < best.endMs)) { best = o; live = true; continue; }
+    if (!live && (!best || o.startMs < best.startMs)) best = o;
+  }
+  return best ? { occ: best, live } : null;
+}
+
+/** "25m", "2h 15m", "1d 7h". */
+export function countdown(ms: number): string {
+  const m = Math.max(1, Math.ceil(ms / 60_000));
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
+}
+
 // ---------------------------------------------------------------- .ics
 
 const icsEsc = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
