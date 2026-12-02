@@ -18,10 +18,16 @@ interface BarProps {
   onUnreadTotal(n: number): void;
   /** Search this chat (all tabs). */
   onSearch?(): void;
+  /** The fixed "preloaded" tabs on the right: Watch list, Music, Media (photos and videos). */
+  onWatch?(): void;
+  onMusic?(): void;
+  onMedia?(): void;
+  /** Watch list titles still to watch (a small count on 🎬). */
+  watchCount?: number;
 }
 
 /** Horizontal tab bar under the header: colour dot, name, unread count, "+". */
-export function TabBar({ roomId, me, tabs, active, lastRead, onSelect, onOptions, onAdd, onArchived, onUnreadTotal, onSearch }: BarProps) {
+export function TabBar({ roomId, me, tabs, active, lastRead, onSelect, onOptions, onAdd, onArchived, onUnreadTotal, onSearch, onWatch, onMusic, onMedia, watchCount = 0 }: BarProps) {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const activeRef = useRef<HTMLButtonElement>(null);
   const visible = tabs.filter((t) => !t.archived || t.id === active);
@@ -59,6 +65,26 @@ export function TabBar({ roomId, me, tabs, active, lastRead, onSelect, onOptions
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
         </button>
       </div>
+      {(onWatch || onMusic || onMedia) && (
+        <div class="tab-fixed" role="group" aria-label="Shared in this chat">
+          {onWatch && (
+            <button type="button" class="tab-pre" onClick={onWatch} aria-label={`Watch list${watchCount ? `, ${watchCount} to watch` : ''}`}>
+              <span aria-hidden="true">🎬</span><span class="tab-pre-label">Watch</span>
+              {watchCount > 0 && <b class="tab-pre-count" aria-hidden="true">{watchCount > 99 ? '99+' : watchCount}</b>}
+            </button>
+          )}
+          {onMusic && (
+            <button type="button" class="tab-pre" onClick={onMusic} aria-label="Music">
+              <span aria-hidden="true">🎵</span><span class="tab-pre-label">Music</span>
+            </button>
+          )}
+          {onMedia && (
+            <button type="button" class="tab-pre" onClick={onMedia} aria-label="Media: photos and videos">
+              <span aria-hidden="true">🖼</span><span class="tab-pre-label">Media</span>
+            </button>
+          )}
+        </div>
+      )}
       {onSearch && (
         <button type="button" class="tab-search" onClick={onSearch} aria-label="Search this chat">
           <SearchIcon />

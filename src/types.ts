@@ -136,7 +136,7 @@ export interface Message {
   id: string;
   tabId: string;
   uid: string;
-  kind: 'text' | 'link' | 'photo' | 'voice' | 'drop' | 'plan' | 'system';
+  kind: 'text' | 'link' | 'photo' | 'video' | 'voice' | 'drop' | 'plan' | 'system';
   text: string;
   /** kind 'system': what happened ("disappearing" = the tab's setting changed). */
   system?: 'disappearing';
@@ -146,6 +146,8 @@ export interface Message {
   expiresAt?: Timestamp | null;
   link?: LinkPreview;
   photo?: PhotoRef;
+  /** kind 'video': a short clip (≤ 1 minute) with a poster frame. */
+  video?: VideoRef;
   voice?: VoiceRef;
   /** Voice notes: uids who have played it. */
   playedBy?: string[];
@@ -195,6 +197,17 @@ export interface Scheduled {
   text: string;
   replyTo: ReplyRef | null;
   sendAt: number;
+}
+
+export interface VideoRef {
+  path: string;
+  /** First frame as a small JPEG (may be missing if the phone couldn't draw it). */
+  posterPath?: string;
+  durationMs: number;
+  width: number;
+  height: number;
+  size: number;
+  mime: string;
 }
 
 export interface VoiceRef {

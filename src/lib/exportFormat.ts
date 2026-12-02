@@ -32,6 +32,7 @@ export function lineText(m: Message, file?: string): string {
     case 'text': return m.text;
     case 'link': return [m.text, m.link?.url].filter(Boolean).join(' ');
     case 'photo': return m.viewLimit ? '[View-once photo]' : `[Photo${file ? `: ${file}` : ''}]${m.text ? ` ${m.text}` : ''}`;
+    case 'video': return `[Video, ${Math.round((m.video?.durationMs || 0) / 1000)} s${file ? `: ${file}` : ''}]${m.text ? ` ${m.text}` : ''}`;
     case 'voice': return `[Voice note, ${Math.round((m.voice?.durationMs || 0) / 1000)} s${file ? `: ${file}` : ''}]`;
     case 'drop': return '[Drop]';
     default: return '';

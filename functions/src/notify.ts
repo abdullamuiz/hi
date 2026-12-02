@@ -47,6 +47,7 @@ export function notificationBody(m: MsgLike): string {
     case 'photo':
       if (m.viewLimit) return m.viewLimit === 2 ? '📷 View-twice photo' : '📷 View-once photo';
       return cut(text ? `Photo: ${text}` : 'Sent a photo');
+    case 'video': return cut(text ? `🎥 ${text}` : '🎥 Sent a video');
     case 'voice': return '🎤 Voice note';
     case 'drop': return `Dropped ${DROP_TITLES[m.dropType || ''] || 'a Drop'} — your move`;
     case 'plan': return cut(text || '📅 New plan');

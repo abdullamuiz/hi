@@ -29,6 +29,7 @@ export function snippetOf(m: Pick<Message, 'kind' | 'text' | 'link' | 'deleted'>
     case 'text': return cut(m.text || '', max);
     case 'link': return cut(m.text ? `${m.text} ${m.link?.url || ''}` : m.link?.url || 'Link', max);
     case 'photo': return m.viewLimit ? '📷 Photo' : cut(m.text ? `📷 ${m.text}` : '📷 Photo', max);
+    case 'video': return cut(m.text ? `🎥 ${m.text}` : '🎥 Video', max);
     case 'voice': return '🎤 Voice note';
     case 'drop': return cut(`Dropped ${dropTitle}`, max);
     case 'plan': return cut(m.text || '📅 Plan', max);
@@ -40,7 +41,7 @@ export function snippetOf(m: Pick<Message, 'kind' | 'text' | 'link' | 'deleted'>
 export function copyText(m: Pick<Message, 'kind' | 'text' | 'link' | 'deleted'>): string {
   if (m.deleted) return '';
   if (m.kind === 'link') return [m.text, m.link?.url].filter(Boolean).join(' ');
-  if (m.kind === 'text' || m.kind === 'photo') return m.text || '';
+  if (m.kind === 'text' || m.kind === 'photo' || m.kind === 'video') return m.text || '';
   return '';
 }
 

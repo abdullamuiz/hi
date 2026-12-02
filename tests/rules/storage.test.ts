@@ -62,6 +62,27 @@ describe('voice storage', () => {
   });
 });
 
+describe('video storage', () => {
+  const clip = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]);
+  it('a member uploads a clip and its poster into their own folder; the partner can read them', async () => {
+    const path = `rooms/${ROOM}/videos/alice/c1.mp4`;
+    await assertSucceeds(uploadBytes(ref(st('alice'), path), clip, { contentType: 'video/mp4' }));
+    await assertSucceeds(uploadBytes(ref(st('alice'), `rooms/${ROOM}/videos/alice/c2.webm`), clip, { contentType: 'video/webm' }));
+    await assertSucceeds(uploadBytes(ref(st('alice'), `rooms/${ROOM}/videos/alice/c1_p.jpg`), clip, { contentType: 'image/jpeg' }));
+    await assertSucceeds(getBytes(ref(st('bob'), path)));
+    await assertFails(getBytes(ref(st('eve'), path)));
+  });
+  it('rejects other folders, wrong types, outsiders and clips over 25 MB', async () => {
+    await assertFails(uploadBytes(ref(st('alice'), `rooms/${ROOM}/videos/bob/x.mp4`), clip, { contentType: 'video/mp4' }));
+    await assertFails(uploadBytes(ref(st('alice'), `rooms/${ROOM}/videos/alice/x.mp4`), clip, { contentType: 'image/jpeg' }));
+    await assertFails(uploadBytes(ref(st('alice'), `rooms/${ROOM}/videos/alice/x.avi`), clip, { contentType: 'video/x-msvideo' }));
+    await assertFails(uploadBytes(ref(st('alice'), `rooms/${ROOM}/videos/alice/x_p.jpg`), clip, { contentType: 'video/mp4' }));
+    await assertFails(uploadBytes(ref(st('eve'), `rooms/${ROOM}/videos/eve/x.mp4`), clip, { contentType: 'video/mp4' }));
+    const big = new Uint8Array(25 * 1024 * 1024 + 1);
+    await assertFails(uploadBytes(ref(st('alice'), `rooms/${ROOM}/videos/alice/big.mp4`), big, { contentType: 'video/mp4' }));
+  });
+});
+
 describe('thumbnails and view-once photos', () => {
   it('a thumbnail sits next to the photo and reads like it', async () => {
     const path = `rooms/${ROOM}/photos/alice/p9_t.jpg`;

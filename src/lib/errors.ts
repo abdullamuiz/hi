@@ -1,7 +1,7 @@
 /** Turn a Storage upload error into a message that names the real cause. */
-export function friendlyStorageError(e: unknown, what: 'Photos' | 'Voice notes'): Error {
+export function friendlyStorageError(e: unknown, what: 'Photos' | 'Videos' | 'Voice notes'): Error {
   const code = (e as { code?: string })?.code || '';
-  const one = what === 'Photos' ? 'photo' : 'voice note';
+  const one = what === 'Photos' ? 'photo' : what === 'Videos' ? 'video' : 'voice note';
   switch (code) {
     case 'storage/canceled':
       break;
