@@ -138,7 +138,7 @@ function ResultText({ msg, t }: { msg: Message; t: string[] }) {
   if (msg.kind === 'drop') return <>💧 A Drop</>;
   const text = msg.kind === 'link'
     ? [msg.link?.title, msg.text, msg.link?.domain].filter(Boolean).join(' · ')
-    : msg.kind === 'photo' ? (msg.text ? `📷 ${msg.text}` : '📷 Photo') : msg.text;
+    : msg.kind === 'photo' ? (msg.text ? `📷 ${msg.text}` : '📷 Photo') : msg.kind === 'video' ? (msg.text ? `🎥 ${msg.text}` : '🎥 Video') : msg.text;
   return <>{highlight(excerpt(text, t), t).map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}</>;
 }
 

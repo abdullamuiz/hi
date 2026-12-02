@@ -591,6 +591,28 @@ describe('message actions (Phase 2)', () => {
     await assertFails(setDoc(ref(eve(), 'v11'), { ...msg(voice()), uid: 'eve' }));
   });
 
+  it('videos: own clip in this room, ≤ 1 minute, ≤ 25 MB, optional poster', async () => {
+    await seedRoom();
+    const video = (extra: Record<string, unknown> = {}) => ({
+      path: `rooms/${ROOM}/videos/bob/c1.mp4`, posterPath: `rooms/${ROOM}/videos/bob/c1_p.jpg`,
+      durationMs: 7000, width: 720, height: 1280, size: 3_000_000, mime: 'video/mp4', ...extra,
+    });
+    const msg = (v: Record<string, unknown>, more: Record<string, unknown> = {}) => ({ uid: 'bob', kind: 'video', text: '', video: v, createdAt: serverTimestamp(), ...more });
+    await assertSucceeds(setDoc(ref(bob(), 'c1'), msg(video(), { text: 'look!' })));
+    const { posterPath: _p, ...noPoster } = video({ path: `rooms/${ROOM}/videos/bob/c2.webm`, mime: 'video/webm' });
+    await assertSucceeds(setDoc(ref(bob(), 'c2'), msg(noPoster)));
+    await assertFails(setDoc(ref(bob(), 'c3'), msg(video({ path: `rooms/${ROOM}/videos/alice/c3.mp4` }))));
+    await assertFails(setDoc(ref(bob(), 'c4'), msg(video({ path: `rooms/${ROOM}/photos/bob/c4.jpg` }))));
+    await assertFails(setDoc(ref(bob(), 'c5'), msg(video({ durationMs: 90_000 }))));
+    await assertFails(setDoc(ref(bob(), 'c6'), msg(video({ size: 30 * 1024 * 1024 }))));
+    await assertFails(setDoc(ref(bob(), 'c7'), msg(video({ mime: 'image/png' }))));
+    await assertFails(setDoc(ref(bob(), 'c8'), msg(video({ posterPath: `rooms/${ROOM}/videos/alice/c8_p.jpg` }))));
+    await assertFails(setDoc(ref(bob(), 'c9'), msg(video({ extra: 1 }))));
+    await assertFails(setDoc(ref(eve(), 'c10'), { ...msg(video()), uid: 'eve' }));
+    // Delete for everyone clears the video too.
+    await assertSucceeds(updateDoc(ref(bob(), 'c1'), { deleted: true, text: '', video: deleteField() }));
+  });
+
   it('voice notes: played marks and timed reactions are your own only', async () => {
     await seedRoom();
     await seedMsg({ kind: 'voice', text: '', voice: { path: `rooms/${ROOM}/voice/alice/v.webm`, durationMs: 4000, peaks: [0.2], mime: 'audio/webm' } }, 'vn');

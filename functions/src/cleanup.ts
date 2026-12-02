@@ -3,13 +3,14 @@ export interface MsgFiles {
   deleted?: boolean;
   photo?: { path?: unknown; thumbPath?: unknown } | null;
   voice?: { path?: unknown } | null;
+  video?: { path?: unknown; posterPath?: unknown } | null;
   viewLimit?: unknown;
   viewCount?: unknown;
 }
 
-const SAFE = /^rooms\/[A-Za-z0-9_-]+\/((photos|voice)\/[A-Za-z0-9_-]+|once\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+\.(jpg|webm|m4a|ogg)$/;
+const SAFE = /^rooms\/[A-Za-z0-9_-]+\/((photos|voice|videos)\/[A-Za-z0-9_-]+|once\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+\.(jpg|webm|m4a|ogg|mp4|mov)$/;
 
-const pathsOf = (d: MsgFiles) => [d.photo?.path, d.photo?.thumbPath, d.voice?.path];
+const pathsOf = (d: MsgFiles) => [d.photo?.path, d.photo?.thumbPath, d.voice?.path, d.video?.path, d.video?.posterPath];
 
 export function filesToDelete(before: MsgFiles | undefined, after: MsgFiles | undefined, roomId: string): string[] {
   if (!before || !after || before.deleted === true || after.deleted !== true) return [];

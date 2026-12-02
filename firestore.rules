@@ -783,6 +783,24 @@ service cloud.firestore {
                   && incoming().photo.path == 'rooms/' + roomId + '/once/' + me() + '/' + tabId + '/' + msgId + '.jpg')
               );
           }
+          // Video: a short clip (≤ 1 minute, ≤ 25 MB) of mine in this room, with an optional
+          // poster frame beside it.
+          function validVideo() {
+            let v = incoming().video;
+            return incoming().kind == 'video'
+              && str(incoming().text, 0, 1000)
+              && onlyKeys(['uid', 'kind', 'text', 'video', 'replyTo', 'expiresAt', 'createdAt'])
+              && v is map
+              && v.keys().hasOnly(['path', 'posterPath', 'durationMs', 'width', 'height', 'size', 'mime'])
+              && v.path is string
+              && v.path.matches('^rooms/' + roomId + '/videos/' + me() + '/[A-Za-z0-9_-]{1,64}[.](mp4|mov|webm)$')
+              && (v.get('posterPath', null) == null
+                  || (v.posterPath is string && v.posterPath.matches('^rooms/' + roomId + '/videos/' + me() + '/[A-Za-z0-9_-]{1,64}_p[.]jpg$')))
+              && v.durationMs is int && v.durationMs > 0 && v.durationMs <= 61000
+              && v.width is int && v.height is int
+              && v.size is int && v.size > 0 && v.size <= 26214400
+              && str(v.mime, 1, 64) && v.mime.matches('^video/[A-Za-z0-9.+-]+$');
+          }
           // Voice note: the audio file is mine, in this room; a short waveform for the bubble.
           function validVoice() {
             return incoming().kind == 'voice'
@@ -881,10 +899,10 @@ service cloud.firestore {
           // Delete for everyone: the sender only; content cleared, deleted = true.
           function isDeleteForEveryone() {
             return mine() && alive()
-              && changedKeys().hasOnly(['deleted', 'text', 'link', 'photo', 'voice', 'dropId', 'planId', 'taskId', 'replyTo', 'replyToNote', 'reactions', 'phraseReactions', 'voiceReactions', 'playedBy', 'editedAt', 'effect', 'viewLimit', 'viewCount'])
+              && changedKeys().hasOnly(['deleted', 'text', 'link', 'photo', 'video', 'voice', 'dropId', 'planId', 'taskId', 'replyTo', 'replyToNote', 'reactions', 'phraseReactions', 'voiceReactions', 'playedBy', 'editedAt', 'effect', 'viewLimit', 'viewCount'])
               && incoming().deleted == true
               && incoming().text == ''
-              && !incoming().keys().hasAny(['link', 'photo', 'voice', 'dropId', 'planId', 'taskId', 'replyTo', 'replyToNote', 'reactions', 'phraseReactions', 'voiceReactions', 'playedBy', 'editedAt', 'effect', 'viewLimit', 'viewCount']);
+              && !incoming().keys().hasAny(['link', 'photo', 'video', 'voice', 'dropId', 'planId', 'taskId', 'replyTo', 'replyToNote', 'reactions', 'phraseReactions', 'voiceReactions', 'playedBy', 'editedAt', 'effect', 'viewLimit', 'viewCount']);
           }
           // Quick reactions: { code: [uid] }. Only my own uid may appear or disappear.
           function rxSame(k) {
@@ -973,7 +991,7 @@ service cloud.firestore {
             && validReply()
             && validFlags()
             && validExpiry()
-            && (validText() || validLink() || validPhoto() || validVoice() || validDrop() || validCard() || validSystem());
+            && (validText() || validLink() || validPhoto() || validVideo() || validVoice() || validDrop() || validCard() || validSystem());
           // Link previews are filled in by a Cloud Function (Admin SDK bypasses rules).
           // Thread tile: a new reply bumps the root's summary in the same write.
           function replyPath(id) {

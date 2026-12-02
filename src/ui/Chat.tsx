@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { User } from 'firebase/auth';
 import {
   addPhraseReaction, addVoiceReaction, createDrop, deleteForEveryone, editMessage, hideMessage, markPlayed, removePhraseReaction,
-  countView, removeVoiceReaction, sendPhoto, sendText, sendVoice, setDisappearing, setReaction, watchMessages, type VoiceRecording,
+  countView, removeVoiceReaction, sendPhoto, sendText, sendVideo, sendVoice, setDisappearing, setReaction, watchMessages, type VoiceRecording,
 } from '../data/messages';
 import { notExpired, systemText } from '../lib/disappear';
 import { takeJump, type Jump } from '../lib/jump';
@@ -53,7 +53,9 @@ import type { SessionTest } from '../sessions/types';
 import { ensureDailyQuestion, roomDayKey } from '../data/daily';
 import { MicIcon, RecordBar, VoiceBubble, useVoiceRecorder } from './Voice';
 import { NoteBar, YourNoteCard } from './NotePanel';
-import { LinkCard, OnceBubble, OnceViewer, PhotoBubble, PhotoViewer } from './Bubbles';
+import { LinkCard, OnceBubble, OnceViewer, PhotoBubble, PhotoViewer, VideoBubble } from './Bubbles';
+import { MediaGallery } from './Gallery';
+import { isVideoFile } from '../lib/video';
 import { evictMedia, evictedBetween, seenOf } from '../lib/mediaCache';
 import { EffectArmed, EffectsSheet, EffectSuggestion, EffectTag, EffectText, isCanvasEffect, playScreen } from './Effects';
 import { loadPlayed, motionOn, pickArrival, previewFor, savePlayed, suggestEffect, type EffectCode } from '../lib/effects';
@@ -151,6 +153,8 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
   const [scrapOpen, setScrapOpen] = useState(false);
   // Watch list / Music panel, the watch-together view, and what's playing together.
   const [media, setMedia] = useState<MediaKind | null>(null);
+  // 🖼 Media: every photo and video in this chat.
+  const [galleryOpen, setGalleryOpen] = useState(false);
   /** 📅 panel, and "Make a task / plan" from a message. */
   const [plannerOpen, setPlannerOpen] = useState(false);
   const [planNew, setPlanNew] = useState<NewInit | null>(null);
@@ -510,6 +514,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
     input.value = '';
     if (!file) return;
     if (!tabReady) return notReady();
+    if (isVideoFile(file)) return void doSendVideo(file);
     // Notes to self: no one else to show it to, so no view-once choice. Send straight away.
     if (isSelf) return void doSendPhoto(file, 0);
     setPhotoDraft({ file, url: URL.createObjectURL(file), limit: 0 });
@@ -525,6 +530,19 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
     } catch (err: any) {
       if (!limit) setDraft(caption);
       flash(err?.message || 'Photo could not be sent.');
+    }
+  };
+
+  const doSendVideo = async (file: File) => {
+    const caption = draft;
+    setDraft('');
+    flash('Sending video…');
+    try {
+      await sendVideo(room.id, activeTab, user.uid, file, caption);
+      setToast('');
+    } catch (err: any) {
+      setDraft(caption);
+      flash(err?.message || 'Video could not be sent.');
     }
   };
 
@@ -696,7 +714,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
     for (let i = list.length - 1; i >= 0; i--) if (list[i].kind === 'text' && watchInviteTitle(list[i].text) != null) return list[i].id;
     return '';
   }, [shown]);
-  const photos = useMemo(() => (shown || []).filter((m) => m.kind === 'photo' && m.photo?.path && !m.deleted && !m.viewLimit), [shown]);
+  const photos = useMemo(() => (shown || []).filter((m) => ((m.kind === 'photo' && m.photo?.path && !m.viewLimit) || (m.kind === 'video' && m.video?.path)) && !m.deleted), [shown]);
   // Ticks: read only when we both share read receipts.
   const partnerRead = delivery.readReceipts ? partnerMember?.lastRead?.[activeTab] : undefined;
   const ticks = useMemo(() => statuses(
@@ -834,7 +852,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
           )}
         </div>
         <div class="hdr-actions">
-          <MediaSwitch want={room.mediaWantCount} onOpen={(k) => { setSheet(null); setMedia(k); }}
+          <MediaSwitch want={room.mediaWantCount} planOnly onOpen={(k) => { setSheet(null); setMedia(k); }}
             onPlanner={() => { setSheet(null); setPlannerOpen(true); }} />
           <button type="button" class="icon-btn" onClick={() => { setSheet(null); setScrapOpen(true); }} aria-label="Open scrapbook">
             <BookmarkIcon />
@@ -859,6 +877,10 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
         onArchived={() => setSheet({ kind: 'archived' })}
         onUnreadTotal={setUnreadTotal}
         onSearch={() => setSheet({ kind: 'search' })}
+        onWatch={() => { setSheet(null); setMedia('watch'); }}
+        onMusic={() => { setSheet(null); setMedia('music'); }}
+        onMedia={() => { setSheet(null); setGalleryOpen(true); }}
+        watchCount={room.mediaWantCount}
       />
       {topPins.length > 0 && (
         <PinnedBar pins={topPins} nameOf={(uid) => (uid === user.uid ? 'You' : partner.name)}
@@ -966,6 +988,8 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
             body = <OnceBubble msg={m} mine={mine} onOpen={() => setOnceOpen(m)} />;
           } else if (m.kind === 'photo' && m.photo) {
             body = <PhotoBubble msg={m} mine={mine} onView={() => setViewer(m.id)} />;
+          } else if (m.kind === 'video' && m.video) {
+            body = <VideoBubble msg={m} mine={mine} onView={() => setViewer(m.id)} />;
           } else if (m.kind === 'voice' && m.voice) {
             body = (<>
               {m.replyTo && <ReplyQuote reply={m.replyTo} name={quoteName(m.replyTo.senderId)} mine={mine} onJump={() => jumpTo(m.replyTo!.msgId)} />}
@@ -1083,8 +1107,8 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
             onCancel={voice.cancel} onSend={voice.finish} sendIcon={<SendIcon />} />
         )}
         <button type="button" class="fab" onClick={() => setSheet({ kind: 'tray' })} aria-label="Add a Drop"><PlusIcon /></button>
-        <button type="button" class="round-btn" onClick={pickPhoto} aria-label="Send a photo"><PhotoIcon /></button>
-        <input ref={fileInput} type="file" accept="image/*" hidden onChange={onFile} />
+        <button type="button" class="round-btn" onClick={pickPhoto} aria-label="Send a photo or video"><PhotoIcon /></button>
+        <input ref={fileInput} type="file" accept="image/*,video/*" hidden onChange={onFile} />
         <label for="chat-input" class="sr">Message</label>
         <input
           ref={inputRef}
@@ -1165,6 +1189,19 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
           onPin={(m) => pin(scrapOf(m))}
           onClose={() => setViewer(null)}
         />
+      )}
+
+      {galleryOpen && (
+        <MediaGallery roomId={room.id} tabIds={tabs.map((t) => t.id)} me={user.uid} partnerName={partner.name} self={isSelf}
+          nameOf={(uid) => (uid === user.uid ? 'You' : partner.name)}
+          isPinned={(id) => pinnedMsgs.has(id)}
+          onPin={(m) => pin(scrapOf(m))}
+          onJump={(m) => {
+            // The panel unmounts (its history entry is skipped later); jump once it's gone.
+            setGalleryOpen(false);
+            setTimeout(() => openPinnedMessage(m.tabId, m.id), 120);
+          }}
+          onClose={() => setGalleryOpen(false)} />
       )}
 
       {scrapOpen && (
@@ -1305,7 +1342,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
                   <div class="sheet-sub">Messages, photos, voice notes and reminders only you can see. Nobody can be invited here.</div>
                 </div>
                 <button type="button" class="btn-ghost" onClick={() => setSheet({ kind: 'search' })}>Search</button>
-                <button type="button" class="btn-ghost" onClick={() => setSheet({ kind: 'search', filter: 'photos' })}>Photos and media</button>
+                <button type="button" class="btn-ghost" onClick={() => { setSheet(null); setGalleryOpen(true); }}>Photos and videos</button>
                 <button type="button" class="btn-ghost" onClick={() => { setSheet(null); setScrapOpen(true); }}>Scrapbook</button>
                 <button type="button" class="btn-ghost" onClick={() => setSheet({ kind: 'export' })}>Export</button>
                 <div class="fine">Tip: long-press Send → Schedule… to remind yourself later.</div>
@@ -1403,7 +1440,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
                 onRewind={() => { setSheet(null); setRewind({ period: null }); }}
                 memories={prefs?.memories !== false}
                 onMemories={(on) => setContact(user.uid, partnerUid, { memories: on }).then(() => flash(on ? 'Memories on' : 'Memories off')).catch((e) => flash(e.message))}
-                onMedia={() => setSheet({ kind: 'search', filter: 'photos' })}
+                onMedia={() => { setSheet(null); setGalleryOpen(true); }}
                 onBlock={async () => {
                   setSheet(null);
                   try { await blockContact(user.uid, partnerUid, partnerProfile?.name || partnerMember?.name || partner.name, left ? [] : [room.id]); if (left) await deleteRoom(room.id); onBack(); } catch (e: any) { flash(e.message); }

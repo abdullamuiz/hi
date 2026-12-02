@@ -9,6 +9,8 @@ import { ref, uploadBytes } from 'firebase/storage';
 import { db, storage } from '../firebase';
 import { findLink } from '../lib/links';
 import { compressImage } from '../lib/image';
+import { videoExt, videoMime, videoProblem } from '../lib/video';
+import { probeVideo } from './video';
 import { snippetOf } from '../lib/messages';
 import type { LastMessage, Message, PhraseReaction, ReactionCode, ReplyRef, VoiceReaction } from '../types';
 import type { VoiceFormat } from '../lib/voice';
@@ -130,6 +132,39 @@ export async function sendPhoto(roomId: string, tabId: string, uid: string, file
     const mark = addMessage(b, roomId, tabId, id, data, snippetOf({ kind: 'photo', text, viewLimit }));
     await commit(b, mark);
   }
+}
+
+/**
+ * Sends a short video (≤ 1 minute, ≤ 25 MB) with a poster frame for the bubble and the
+ * Media gallery. Files live next to photos: rooms/{room}/videos/{me}/{id}.mp4|mov|webm.
+ */
+export async function sendVideo(roomId: string, tabId: string, uid: string, file: File, caption: string) {
+  const probed = await probeVideo(file);
+  const problem = videoProblem({ size: file.size, durationMs: probed.durationMs });
+  if (problem) throw new Error(problem);
+  const id = newId(roomId, tabId);
+  const path = `rooms/${roomId}/videos/${uid}/${id}.${videoExt(file)}`;
+  const posterPath = `rooms/${roomId}/videos/${uid}/${id}_p.jpg`;
+  const mime = videoMime(file);
+  let posterSaved: string | null = null;
+  try {
+    const cache = 'private, max-age=31536000';
+    await Promise.all([
+      uploadBytes(ref(storage, path), file, { contentType: mime, cacheControl: cache }),
+      probed.poster
+        ? uploadBytes(ref(storage, posterPath), probed.poster, { contentType: 'image/jpeg', cacheControl: cache }).then(() => { posterSaved = posterPath; }).catch(() => {})
+        : null,
+    ]);
+  } catch (e) { throw friendlyStorageError(e, 'Videos'); }
+  const b = writeBatch(db);
+  const text = caption.trim().slice(0, 1000);
+  const video = {
+    path, durationMs: Math.min(60_999, Math.max(1, probed.durationMs)), width: probed.width | 0, height: probed.height | 0,
+    size: file.size, mime, ...(posterSaved ? { posterPath: posterSaved } : {}),
+  };
+  const mark = addMessage(b, roomId, tabId, id, { uid, kind: 'video', text, video }, snippetOf({ kind: 'video', text }));
+  await commit(b, mark);
+  return { id, path };
 }
 
 /** The recipient opened a view-once / view-twice photo: count one view. */

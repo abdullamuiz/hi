@@ -190,7 +190,7 @@ try {
   await eve.getByRole('button', { name: 'Send now: Call the dentist' }).click();
   await eve.locator('.msg', { hasText: 'Call the dentist' }).getByText('· scheduled').waitFor();
   await eve.getByRole('button', { name: 'About Notes to self' }).click();
-  await eve.getByRole('button', { name: 'Photos and media' }).waitFor();
+  await eve.getByRole('button', { name: 'Photos and videos', exact: true }).waitFor();
   await shot(eve, 'self-info');
   await eve.keyboard.press('Escape');
   await shot(eve, 'self-chat');
@@ -376,7 +376,7 @@ try {
   });
   await alice.getByRole('textbox', { name: 'Message' }).fill('Cinema snacks were elite');
   const sendPicked = async (page, name, b64, limit = 'Normal') => {
-    await page.locator('input[type=file][accept="image/*"]').setInputFiles({ name, mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') });
+    await page.locator('input[type=file][accept="image/*,video/*"]').setInputFiles({ name, mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') });
     const d = page.getByRole('dialog', { name: 'Send photo' });
     await d.waitFor();
     if (limit !== 'Normal') { await d.getByRole('radio', { name: limit }).click(); await shot(page, 'photo-send-once'); }
@@ -2287,6 +2287,94 @@ try {
   await alice.locator('.pl-card-msg', { hasText: 'Beach day' }).getByText('Bobby 🐻: ★★★★☆').waitFor({ timeout: 15000 });
   await bob.waitForTimeout(300);
   await shot(bob, 'planner2-memory');
+
+  step('Chat tabs: 🎬 Watch and 🎵 Music in the tab bar, a video message, 🖼 Media gallery, long names fit');
+  {
+    // Watch and Music moved from the header to the tab bar (before search); the header keeps 📅.
+    const fixedA = alice.locator('.tab-fixed');
+    await fixedA.getByRole('button', { name: /^Watch list/ }).click();
+    await alice.locator('.media-panel').waitFor();
+    await alice.keyboard.press('Escape');
+    await alice.locator('.media-panel').waitFor({ state: 'detached' });
+    await fixedA.getByRole('button', { name: 'Music' }).click();
+    await alice.locator('.media-panel').getByText('Music', { exact: true }).first().waitFor();
+    await alice.keyboard.press('Escape');
+    await alice.locator('.media-panel').waitFor({ state: 'detached' });
+    assert.equal(await alice.locator('header.hdr .media-switch').count(), 0, 'no Watch/Music switch in the header');
+    await alice.locator('header.hdr').getByRole('button', { name: 'Planner', exact: true }).waitFor();
+    await shot(alice, 'tabs-bar');
+
+    // A one-second clip made in the browser (canvas → MediaRecorder).
+    const webm = await alice.evaluate(async () => {
+      const c = document.createElement('canvas'); c.width = 320; c.height = 240;
+      const g = c.getContext('2d');
+      const rec = new MediaRecorder(c.captureStream(15), { mimeType: 'video/webm' });
+      const parts = [];
+      rec.ondataavailable = (e) => parts.push(e.data);
+      rec.start();
+      const t0 = performance.now();
+      await new Promise((done) => {
+        const draw = () => {
+          const t = (performance.now() - t0) / 1000;
+          g.fillStyle = '#54B5C6'; g.fillRect(0, 0, 320, 240);
+          g.fillStyle = '#252C48'; g.beginPath(); g.arc(40 + t * 200, 120, 40, 0, 7); g.fill();
+          if (t < 1.2) requestAnimationFrame(draw); else done();
+        };
+        draw();
+      });
+      rec.stop();
+      await new Promise((r) => (rec.onstop = r));
+      const buf = new Uint8Array(await new Blob(parts, { type: 'video/webm' }).arrayBuffer());
+      let bin = ''; for (const b of buf) bin += String.fromCharCode(b);
+      return btoa(bin);
+    });
+    await alice.getByRole('textbox', { name: 'Message' }).fill('tiny film');
+    await alice.locator('input[type=file][accept="image/*,video/*"]').setInputFiles({ name: 'clip.webm', mimeType: 'video/webm', buffer: Buffer.from(webm, 'base64') });
+    const vB = bob.locator('.video-btn').last();
+    await vB.waitFor({ timeout: 30000 });
+    await bob.locator('.msg', { hasText: 'tiny film' }).waitFor();
+    await bob.locator('.video-btn img').last().waitFor({ timeout: 15000 });
+    await shot(bob, 'tabs-video-bubble');
+    await vB.click();
+    await bob.locator('.viewer video').waitFor();
+    await bob.keyboard.press('Escape');
+    await bob.locator('.viewer').waitFor({ state: 'detached' });
+
+    // 🖼 Media: photos and the video together, newest first.
+    await bob.locator('.tab-fixed').getByRole('button', { name: 'Media: photos and videos' }).click();
+    const gal = bob.locator('.gallery');
+    await gal.locator('.gal-tile.video').first().waitFor({ timeout: 15000 });
+    assert.ok(await gal.locator('.gal-tile:not(.video)').count() >= 1, 'photos show in the gallery too');
+    await bob.waitForTimeout(400); // let the panel finish sliding in
+    await shot(bob, 'tabs-gallery');
+    await gal.getByRole('tab', { name: /^Videos/ }).click();
+    assert.equal(await gal.locator('.gal-tile:not(.video)').count(), 0, 'Videos shows only videos');
+    await gal.locator('.gal-tile.video').first().click();
+    await bob.locator('.viewer video').waitFor();
+    await bob.locator('.viewer').getByRole('button', { name: 'Jump to message' }).waitFor();
+    await shot(bob, 'tabs-gallery-viewer');
+    await bob.locator('.viewer').getByRole('button', { name: 'Jump to message' }).click();
+    await gal.waitFor({ state: 'detached' });
+    await bob.locator('.msg', { hasText: 'tiny film' }).waitFor();
+
+    // A long name keeps its room in the header now Watch and Music moved out.
+    await alice.getByRole('button', { name: 'Bobby 🐻’s profile' }).click();
+    await alice.getByRole('button', { name: 'Nickname' }).click();
+    await alice.getByLabel('Your name for them').fill('Bartholomew the Magnificent');
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await alice.keyboard.press('Escape');
+    const nameEl = alice.locator('.hdr-name', { hasText: 'Bartholomew' });
+    await nameEl.waitFor();
+    const w = await nameEl.evaluate((el) => el.getBoundingClientRect().width);
+    assert.ok(w > 120, `the name gets real room in the header (${Math.round(w)}px)`);
+    await shot(alice, 'tabs-long-name');
+    await alice.getByRole('button', { name: 'Bartholomew the Magnificent’s profile' }).click();
+    await alice.getByRole('button', { name: 'Nickname' }).click();
+    await alice.getByLabel('Your name for them').fill('Bobby 🐻');
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await alice.keyboard.press('Escape');
+    await alice.locator('.hdr-name', { hasText: 'Bobby 🐻' }).waitFor();
+  }
 
   step('Devices: a second sign-in, rename, primary, remote sign-out, protection + approval, sign out all others');
   {

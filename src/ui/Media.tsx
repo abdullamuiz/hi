@@ -18,7 +18,15 @@ import { BackIcon } from './icons';
 // ------------------------------------------------------------------ the header switch
 
 /** 🎬 🎵 in the chat header. The 🎬 badge is "Want to watch" (from the room, no extra listener). */
-export function MediaSwitch({ want, active, onOpen, onPlanner }: { want: number; active?: MediaKind | 'plan' | null; onOpen(k: MediaKind): void; onPlanner?(): void }) {
+export function MediaSwitch({ want, active, onOpen, onPlanner, planOnly }: { want: number; active?: MediaKind | 'plan' | null; onOpen(k: MediaKind): void; onPlanner?(): void; planOnly?: boolean }) {
+  // In the chat header only the planner stays; Watch and Music live in the tab bar.
+  if (planOnly && onPlanner) {
+    return (
+      <button type="button" class="icon-btn hdr-plan" onClick={onPlanner} aria-label="Planner">
+        <span aria-hidden="true">📅</span>
+      </button>
+    );
+  }
   return (
     <div class="media-switch" role="group" aria-label={onPlanner ? 'Watch list, Music and Planner' : 'Watch list and Music'}>
       <button type="button" class={active === 'watch' ? 'on' : ''} aria-pressed={active === 'watch'} onClick={() => onOpen('watch')}

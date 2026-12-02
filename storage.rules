@@ -40,6 +40,22 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+    // Videos: rooms/{roomId}/videos/{uid}/{file}.mp4|mov|webm (≤ 25 MB), poster frames as {file}_p.jpg.
+    match /rooms/{roomId}/videos/{uid}/{file} {
+      allow read: if isMember(roomId);
+      allow create: if isMember(roomId)
+        && request.auth.uid == uid
+        && (
+          (file.matches('^[A-Za-z0-9_-]{1,64}[.](mp4|mov|webm)$')
+            && request.resource.size <= 25 * 1024 * 1024
+            && request.resource.contentType.matches('video/.*'))
+          || (file.matches('^[A-Za-z0-9_-]{1,64}_p[.]jpg$')
+            && request.resource.size < 1024 * 1024
+            && request.resource.contentType.matches('image/.*'))
+        );
+      allow update, delete: if false;
+    }
+
     // Voice notes: rooms/{roomId}/voice/{uid}/{file}.webm|m4a
     match /rooms/{roomId}/voice/{uid}/{file} {
       allow read: if isMember(roomId);

@@ -3,6 +3,7 @@ import { closeOverlay, forgetOverlay, openOverlay } from '../lib/overlay';
 import { photoURL } from '../data/photos';
 import { evictMedia } from '../lib/mediaCache';
 import type { Message } from '../types';
+import { clock } from '../lib/video';
 import { CloseIcon, LinkIcon, PlayIcon } from './icons';
 
 export function LinkCard({ msg, onFeel }: { msg: Message; onFeel?: () => void }) {
@@ -61,6 +62,23 @@ export function PhotoBubble({ msg, mine, onView }: { msg: Message; mine: boolean
     <div class="photo-wrap">
       <button type="button" class="photo-btn" style={{ height: `${bubbleHeight(p)}px` }} onClick={onView} aria-label="View photo full screen">
         {url ? <img src={url} alt={msg.text || 'Photo'} loading="lazy" decoding="async" onError={broken} /> : <span class="uploading">Loading…</span>}
+      </button>
+      {msg.text && <div class="caption" style={{ textAlign: mine ? 'right' : 'left' }}>{msg.text}</div>}
+    </div>
+  );
+}
+
+/** A video in the chat: its poster frame with ▶ and the length. Tap plays it full screen. */
+export function VideoBubble({ msg, mine, onView }: { msg: Message; mine: boolean; onView(): void }) {
+  const v = msg.video!;
+  const { url, broken } = usePhoto(v.posterPath);
+  const h = bubbleHeight({ width: v.width || 16, height: v.height || 9 });
+  return (
+    <div class="photo-wrap">
+      <button type="button" class="photo-btn video-btn" style={{ height: `${h}px` }} onClick={onView} aria-label={`Play video, ${clock(v.durationMs)}`}>
+        {url ? <img src={url} alt="" loading="lazy" decoding="async" onError={broken} /> : <span class="video-blank" aria-hidden="true" />}
+        <span class="video-play" aria-hidden="true">▶</span>
+        <span class="video-len" aria-hidden="true">{clock(v.durationMs)}</span>
       </button>
       {msg.text && <div class="caption" style={{ textAlign: mine ? 'right' : 'left' }}>{msg.text}</div>}
     </div>
@@ -153,13 +171,15 @@ export function OnceViewer({ msg, from, onCount, onClose }: { msg: Message; from
 }
 
 interface ViewerProps {
-  /** Every photo in the open chat, oldest first. */
+  /** Every photo (and video) in the open chat, oldest first. */
   photos: Message[];
   startId: string;
   nameOf(uid: string): string;
   isPinned(id: string): boolean;
   onPin(m: Message): void;
   onClose(): void;
+  /** Go to this photo's message in the chat (from the Media gallery). */
+  onJump?(m: Message): void;
 }
 
 const MAX_ZOOM = 4;
@@ -170,10 +190,11 @@ const when = (m: Message) => (m.createdAt ? m.createdAt.toDate().toLocaleString(
  * Full-screen photos: pinch or double-tap to zoom, drag to pan, swipe down to close,
  * swipe sideways for the chat's other photos. Escape and the back gesture close it.
  */
-export function PhotoViewer({ photos, startId, nameOf, isPinned, onPin, onClose }: ViewerProps) {
+export function PhotoViewer({ photos, startId, nameOf, isPinned, onPin, onClose, onJump }: ViewerProps) {
   const [index, setIndex] = useState(() => Math.max(0, photos.findIndex((p) => p.id === startId)));
   const msg = photos[Math.min(index, photos.length - 1)];
-  const { url } = usePhoto(msg?.photo?.path);
+  const isVideo = msg?.kind === 'video';
+  const { url } = usePhoto(isVideo ? msg?.video?.path : msg?.photo?.path);
   const [view, setView] = useState({ s: 1, x: 0, y: 0 });
   const [drag, setDrag] = useState({ dx: 0, dy: 0, active: false });
   const [note, setNote] = useState('');
@@ -211,7 +232,7 @@ export function PhotoViewer({ photos, startId, nameOf, isPinned, onPin, onClose 
   }, [photos.length]);
 
   useEffect(() => { if (!msg) onClose(); }, [msg]);
-  if (!msg || !msg.photo) return null;
+  if (!msg || (!msg.photo && !msg.video)) return null;
 
   const zoomAt = (s: number, cx: number, cy: number, base = view) => {
     const r = stage.current?.getBoundingClientRect();
@@ -299,12 +320,13 @@ export function PhotoViewer({ photos, startId, nameOf, isPinned, onPin, onClose 
 
   const save = async () => {
     if (!url) return;
-    const name = `hi-photo-${msg.id}.jpg`;
+    const ext = isVideo ? (msg.video!.path.split('.').pop() || 'mp4') : 'jpg';
+    const name = `hi-${isVideo ? 'video' : 'photo'}-${msg.id}.${ext}`;
     try {
       const blob = await (await fetch(url)).blob();
-      const file = new File([blob], name, { type: blob.type || 'image/jpeg' });
+      const file = new File([blob], name, { type: blob.type || (isVideo ? msg.video!.mime : 'image/jpeg') });
       if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file], title: 'Photo' });
+        await navigator.share({ files: [file], title: isVideo ? 'Video' : 'Photo' });
         return;
       }
       const href = URL.createObjectURL(blob);
@@ -331,7 +353,7 @@ export function PhotoViewer({ photos, startId, nameOf, isPinned, onPin, onClose 
   const from = nameOf(msg.uid);
 
   return (
-    <div class="viewer" role="dialog" aria-modal="true" aria-label={`Photo from ${from}`}
+    <div class="viewer" role="dialog" aria-modal="true" aria-label={`${isVideo ? 'Video' : 'Photo'} from ${from}`}
       style={drag.active ? { background: `rgba(10, 12, 18, ${fade})` } : undefined}>
       <div class="viewer-top">
         <div class="viewer-from">
@@ -342,13 +364,17 @@ export function PhotoViewer({ photos, startId, nameOf, isPinned, onPin, onClose 
       </div>
       <div class="viewer-img" ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={wheel}
         data-zoom={view.s.toFixed(2)}>
-        {url && <img key={msg.id} src={url} alt={msg.text || 'Photo'} draggable={false} style={imgStyle} />}
+        {url && (isVideo
+          ? <video key={msg.id} src={url} controls autoPlay playsInline class="viewer-video" aria-label={msg.text || 'Video'}
+              onPointerDown={(e) => e.stopPropagation()} style={drag.active ? imgStyle : undefined} />
+          : <img key={msg.id} src={url} alt={msg.text || 'Photo'} draggable={false} style={imgStyle} />)}
         {photos.length > 1 && index > 0 && <button type="button" class="viewer-nav prev" onClick={() => go(-1)} aria-label="Previous photo">‹</button>}
         {photos.length > 1 && index < photos.length - 1 && <button type="button" class="viewer-nav next" onClick={() => go(1)} aria-label="Next photo">›</button>}
       </div>
       <div class="viewer-bottom">
         {msg.text && <div class="viewer-cap">{msg.text}</div>}
         <div class="viewer-actions">
+          {onJump && <button type="button" class="back" onClick={() => onJump(msg)}>Jump to message</button>}
           <button type="button" class="pin" onClick={() => onPin(msg)} disabled={pinned}>{pinned ? 'Pinned' : 'Pin to scrapbook'}</button>
           <button type="button" class="back" onClick={save} disabled={!url}>{note || 'Save'}</button>
         </div>
