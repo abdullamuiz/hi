@@ -1147,25 +1147,70 @@ try {
   await shot(bob, 'contact-profile');
   await bob.keyboard.press('Escape');
 
-  step('Notes: Alice shares a 24 h note; Bob replies to it from his chat list');
+  step('Notes: Alice posts a note in Notes to self; Bob sees it on her avatar and in the chat bar, reacts and replies there');
   await alice.getByRole('button', { name: 'Back to chats' }).click();
-  await alice.getByRole('button', { name: 'Add a note' }).click();
+  // No notes strip any more: the Today card is the first thing on Chats.
+  assert.equal(await alice.locator('.notes-strip').count(), 0, 'no notes strip');
+  await alice.getByRole('button', { name: /^Notes to self/ }).click();
+  await alice.getByRole('button', { name: '＋ Set a note' }).click();
   await alice.getByRole('radio', { name: '📚' }).click();
   await alice.getByLabel('Note', { exact: true }).fill('exam tomorrow, send snacks');
   await alice.getByRole('button', { name: 'Share note' }).click();
   await alice.getByRole('status').filter({ hasText: 'Note shared for 24 hours' }).waitFor();
-  await alice.getByRole('button', { name: 'Your note: 📚 exam tomorrow, send snacks. Change it' }).waitFor();
+  await alice.locator('.your-note-text', { hasText: '📚 exam tomorrow, send snacks' }).waitFor();
+  await shot(alice, 'notes2-self-card');
+  await alice.getByRole('button', { name: 'Back to chats' }).click();
+  await alice.locator('.my-note-tag', { hasText: '📚 exam tomorrow, send snacks' }).waitFor();
   await bob.getByRole('button', { name: 'Back to chats' }).click();
-  const aliceNote = bob.getByRole('button', { name: 'alice’s note: 📚 exam tomorrow, send snacks. Reply' });
-  await aliceNote.waitFor();
-  await shot(bob, 'chats-notes');
-  await aliceNote.click();
-  await bob.getByLabel('Reply to alice’s note').fill('Good luck!! Snacks incoming');
-  await bob.getByRole('button', { name: 'Send reply' }).click();
-  await bob.getByRole('status').filter({ hasText: 'Reply sent' }).waitFor();
-  await alice.getByRole('button', { name: /^bob.*unread messages/ }).click();
-  await alice.locator('.msg', { hasText: 'Good luck!! Snacks incoming' }).getByText('Replied to your note').waitFor();
-  await shot(alice, 'note-reply');
+  await bob.locator('.row-note', { hasText: 'exam tomorrow' }).waitFor();
+  await bob.locator('.row-note-dot').waitFor();
+  await shot(bob, 'notes2-chats');
+  await bob.locator('.chat-open', { hasText: 'alice' }).click();
+  const newBar = bob.locator('.hdr-note.new', { hasText: 'exam tomorrow' });
+  await newBar.waitFor();
+  await shot(bob, 'notes2-header-new');
+  await newBar.click();
+  await bob.locator('.note-panel').waitFor();
+  await bob.getByRole('button', { name: 'React 🔥' }).click();
+  await bob.getByLabel('Reply to this note').fill('Good luck!! Snacks incoming');
+  await bob.locator('.note-reply-form').getByRole('button', { name: 'Send' }).click();
+  await bob.locator('.note-reply', { hasText: 'Good luck!! Snacks incoming' }).waitFor();
+  await shot(bob, 'notes2-panel');
+  await bob.getByRole('button', { name: 'Close notes' }).click();
+  await bob.locator('.note-panel').waitFor({ state: 'detached' });
+  // Seen: the bar calms down and the dot on the chat list goes.
+  await bob.locator('.hdr-note:not(.new)').waitFor();
+  await shot(bob, 'notes2-header-seen');
+  // The reply stays with the note, not in the chat.
+  assert.equal(await bob.locator('.msg', { hasText: 'Good luck!! Snacks incoming' }).count(), 0, 'note replies stay out of the chat');
+  // Alice: her own tab shows who saw it, the reaction and the reply.
+  await alice.getByRole('button', { name: /^bob/ }).click();
+  await alice.locator('.hdr-note').click();
+  await alice.locator('.note-panel').getByText(/seen by bob/).waitFor();
+  await alice.locator('.note-rx-got', { hasText: '🔥' }).waitFor();
+  await alice.locator('.note-reply', { hasText: 'Good luck!! Snacks incoming' }).waitFor();
+  await shot(alice, 'notes2-my-tab');
+  await alice.getByRole('button', { name: 'Close notes' }).click();
+
+  step('Notes: a second note gets its own tab; the first one keeps its replies');
+  await alice.getByRole('button', { name: 'Back to chats' }).click();
+  await alice.getByRole('button', { name: /^Notes to self/ }).click();
+  await alice.getByRole('button', { name: '＋ Another note' }).click();
+  await alice.getByLabel('Note', { exact: true }).fill('library till 8');
+  await alice.getByRole('button', { name: 'Share note' }).click();
+  await alice.locator('.your-note-text', { hasText: 'library till 8' }).waitFor();
+  assert.equal(await alice.locator('.your-note').count(), 2, 'both notes live');
+  await bob.locator('.hdr-note.new', { hasText: 'library till 8' }).waitFor();
+  await bob.locator('.hdr-note .hdr-note-more', { hasText: '+1' }).waitFor();
+  await bob.locator('.hdr-note').click();
+  assert.equal(await bob.locator('.note-tab').count(), 2, 'one tab per live note');
+  await bob.locator('.note-tab', { hasText: 'alice' }).last().click();
+  await bob.locator('.note-reply', { hasText: 'Good luck!! Snacks incoming' }).waitFor();
+  await shot(bob, 'notes2-two-tabs');
+  await bob.getByRole('button', { name: 'Close notes' }).click();
+  await bob.getByRole('button', { name: 'Back to chats' }).click();
+  await alice.getByRole('button', { name: 'Back to chats' }).click();
+  await alice.getByRole('button', { name: /^bob/ }).click();
 
   step('Typing shows in the chat list');
   await alice.getByRole('button', { name: 'Back to chats' }).click();
@@ -2299,7 +2344,29 @@ try {
     await a3.context().close();
   }
 
-  step('Delete account (Eve, who has no chats)');
+  step('@username: Eve finds Bob by @username and asks to chat; Bob accepts; the chat opens');
+  await eve.getByRole('button', { name: 'Add contact' }).click();
+  await eve.getByLabel('Find people on Hi').fill('@bo');
+  const bobFound = eve.locator('.person-row', { hasText: '@bob' });
+  await bobFound.waitFor({ timeout: 15000 });
+  assert.equal(await eve.locator('.person-row', { hasText: '@eve' }).count(), 0, 'not myself');
+  await shot(eve, 'notes2-search');
+  await bobFound.getByRole("button", { name: "Ask to chat" }).click();
+  await eve.getByRole('status').filter({ hasText: /Asked bob to chat/ }).waitFor();
+  await eve.locator('.chat-row', { hasText: 'Asked to chat · waiting for bob' }).waitFor();
+  const bobBack = bob.getByRole('button', { name: 'Back to chats' });
+  if (await bobBack.count() && await bobBack.first().isVisible()) await bobBack.first().click();
+  const req = bob.locator('.request-card', { hasText: 'eve wants to chat' });
+  await req.waitFor({ timeout: 15000 });
+  await shot(bob, 'notes2-request');
+  await req.getByRole('button', { name: 'Accept' }).click();
+  await bob.getByRole('textbox', { name: 'Message' }).waitFor();
+  await bob.getByRole('textbox', { name: 'Message' }).fill('hey eve!');
+  await bob.getByRole('button', { name: 'Send', exact: true }).click();
+  await eve.locator('.chat-row', { hasText: 'hey eve!' }).waitFor({ timeout: 15000 });
+  await bob.getByRole('button', { name: 'Back to chats' }).click();
+
+  step('Delete account (Eve, with one chat)');
   await menuTap(eve, 'Settings');
   await eve.getByRole('button', { name: 'Delete account' }).click();
   await eve.getByText('Delete your account?').waitFor();

@@ -52,6 +52,7 @@ import { trayTests } from '../sessions/registry';
 import type { SessionTest } from '../sessions/types';
 import { ensureDailyQuestion, roomDayKey } from '../data/daily';
 import { MicIcon, RecordBar, VoiceBubble, useVoiceRecorder } from './Voice';
+import { NoteBar, YourNoteCard } from './NotePanel';
 import { LinkCard, OnceBubble, OnceViewer, PhotoBubble, PhotoViewer } from './Bubbles';
 import { evictMedia, evictedBetween, seenOf } from '../lib/mediaCache';
 import { EffectArmed, EffectsSheet, EffectSuggestion, EffectTag, EffectText, isCanvasEffect, playScreen } from './Effects';
@@ -843,6 +844,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
             <MoreIcon />
           </button>
         </div>
+        {partnerUid && !isSelf && !left && <NoteBar roomId={room.id} me={user.uid} partnerUid={partnerUid} partnerName={partner.name} onToast={flash} />}
       </header>
 
       <TabBar
@@ -883,6 +885,7 @@ export function Chat({ user, room, contacts, blocked, scheduled = [], onBack }: 
         </>}
         tabName={currentTab && currentTab.id !== GENERAL ? currentTab.name : ''}
         banner={<>
+          {isSelf && activeTab === GENERAL && <YourNoteCard me={user.uid} onToast={flash} />}
           {activeTab === GENERAL && dailyOn && (
             <DailyBanner roomId={room.id} tz={room.timezone} me={user.uid} partner={partnerUid} partnerName={partner.name} onOpen={jumpTo} />
           )}

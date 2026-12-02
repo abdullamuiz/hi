@@ -297,9 +297,21 @@ service cloud.firestore {
         return b == null || (b is map && b.keys().hasOnly(['m', 'd']) && b.m is int && b.d is int
           && b.m >= 1 && b.m <= 12 && b.d >= 1 && b.d <= 31);
       }
+      // @username: must be the one this person holds in usernames/{name} (same batch).
+      function validUsernameField() {
+        let u = incoming().get('username', null);
+        return !('username' in incoming()) || (resource != null && resource.data.get('username', null) == u) || u == null || (
+          u is string
+          && existsAfter(/databases/$(database)/documents/usernames/$(u))
+          && getAfter(/databases/$(database)/documents/usernames/$(u)).data.uid == me()
+        );
+      }
       allow read: if signedIn();
       allow create, update: if signedIn() && me() == uid
-        && onlyKeys(['name', 'photo', 'about', 'note', 'birthday', 'updatedAt'])
+        && onlyKeys(['name', 'photo', 'about', 'note', 'birthday', 'updatedAt', 'username', 'findable', 'nameLower'])
+        && validUsernameField()
+        && incoming().get('findable', true) is bool
+        && (incoming().get('nameLower', null) == null || incoming().nameLower == incoming().name.lower())
         && validBday(incoming().get('birthday', null))
         && str(incoming().name, 1, 40)
         && validPhoto(incoming().get('photo', null))
@@ -311,6 +323,76 @@ service cloud.firestore {
             || incoming().note.at == request.time)
         && incoming().updatedAt == request.time;
       allow delete: if signedIn() && me() == uid;
+
+      // Every note I post (24 hours each; several can be live). Anyone signed in can read them,
+      // like the profile. Firestore's TTL removes them after expiresAt.
+      match /notes/{noteId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && me() == uid && noteId.matches('^[A-Za-z0-9_-]{8,40}$')
+          && onlyKeys(['text', 'emoji', 'at', 'expiresAt'])
+          && str(incoming().text, 0, 60) && str(incoming().emoji, 0, 16)
+          && (incoming().text.size() > 0 || incoming().emoji.size() > 0)
+          && incoming().at == request.time
+          // The phone sets expiresAt (now + 24 h by its clock), so allow some clock drift.
+          && incoming().expiresAt is timestamp
+          && incoming().expiresAt > request.time + duration.value(20, 'h')
+          && incoming().expiresAt < request.time + duration.value(28, 'h');
+        allow delete: if signedIn() && me() == uid;
+      }
+    }
+
+    // ---------------------------------------------------------------- @usernames
+    // usernames/{name} → { uid }: one owner per name. Claimed in the same batch that sets
+    // profiles/{uid}.username, released in the batch that changes it.
+    match /usernames/{name} {
+      function profileAfter() { return getAfter(/databases/$(database)/documents/profiles/$(me())); }
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && name.matches('^[a-z0-9][a-z0-9._]{1,18}[a-z0-9]$') && !name.matches('.*[.][.].*')
+        && onlyKeys(['uid']) && incoming().uid == me()
+        && profileAfter() != null && profileAfter().data.get('username', null) == name;
+      allow delete: if signedIn() && resource.data.uid == me()
+        && (profileAfter() == null || profileAfter().data.get('username', null) != name);
+    }
+
+    // ---------------------------------------------------------------- chat requests
+    // Found someone by @username: ask to chat. The request carries a share-link code for a room
+    // the sender has just made; accepting joins it with that code. One pending request per pair
+    // (the id is from_to), at most 20 a day per sender (requestLimits), never to someone who
+    // blocked you or turned off "find me".
+    match /requestLimits/{uid} {
+      function today() { return request.time.year() * 10000 + request.time.month() * 100 + request.time.day(); }
+      allow read: if signedIn() && me() == uid;
+      allow create, update: if signedIn() && me() == uid
+        && onlyKeys(['day', 'n']) && incoming().day == today() && incoming().n is int && incoming().n <= 20
+        && incoming().n == ((resource != null && resource.data.day == today()) ? resource.data.n + 1 : 1);
+    }
+    match /chatRequests/{rid} {
+      function today() { return request.time.year() * 10000 + request.time.month() * 100 + request.time.day(); }
+      function counted() {
+        let p = /databases/$(database)/documents/requestLimits/$(me());
+        let before = get(p);
+        let after = getAfter(p);
+        return after != null && after.data.day == today()
+          && after.data.n == ((before != null && before.data.day == today()) ? before.data.n + 1 : 1);
+      }
+      function roomOk(r) {
+        return r != null && r.data.owner == me() && r.data.members == [me()]
+          && r.data.get('inviteCode', null) == incoming().code && r.data.get('self', false) != true;
+      }
+      allow get, list: if signedIn() && (resource.data.from == me() || resource.data.to == me());
+      allow delete: if signedIn() && (resource.data.from == me() || resource.data.to == me());
+      allow create: if signedIn() && sessionOk()
+        && onlyKeys(['from', 'to', 'fromName', 'roomId', 'code', 'at'])
+        && incoming().from == me() && incoming().to is string && incoming().to != me()
+        && rid == me() + '_' + incoming().to
+        && str(incoming().fromName, 1, 40) && validCode(incoming().code)
+        && incoming().roomId is string && incoming().roomId.matches('^[A-Za-z0-9_-]{1,64}$')
+        && roomOk(getAfter(/databases/$(database)/documents/rooms/$(incoming().roomId)))
+        && get(/databases/$(database)/documents/profiles/$(incoming().to)).data.get('findable', true) != false
+        && !exists(/databases/$(database)/documents/users/$(incoming().to)/blocked/$(me()))
+        && incoming().at == request.time
+        && counted();
     }
 
     // ---------------------------------------------------------------- rooms
@@ -979,6 +1061,42 @@ service cloud.firestore {
       // -------------------------------------------------------- scrapbook
       // A scrap: a pinned Drop, message or photo, or a note written right here. Either of
       // you can move scraps around the board (order) and edit or remove notes.
+      // Talk about a note, inside this chat: one thread per note (theirs or mine), with who has
+      // seen it, one reaction each, and replies. It ends with the note (TTL on expiresAt).
+      match /noteThreads/{noteId} {
+        function noteAt(owner) { return /databases/$(database)/documents/profiles/$(owner)/notes/$(noteId); }
+        function validRx(rx) { return rx is map && rx.size() <= 2 && rx.keys().hasOnly(roomData(roomId).members); }
+        allow read: if isMember(roomId);
+        allow create: if isMember(roomId)
+          && onlyKeys(['owner', 'expiresAt', 'seenBy', 'rx'])
+          && incoming().owner in roomData(roomId).members
+          && exists(noteAt(incoming().owner))
+          && incoming().expiresAt == get(noteAt(incoming().owner)).data.expiresAt
+          && incoming().seenBy is list && incoming().seenBy.hasOnly([me()])
+          && incoming().get('rx', {}) is map && incoming().get('rx', {}).keys().hasOnly([me()])
+          && (!(me() in incoming().get('rx', {})) || str(incoming().rx[me()], 1, 16));
+        allow update: if isMember(roomId)
+          && changedKeys().hasOnly(['seenBy', 'rx'])
+          && incoming().seenBy is list && incoming().seenBy.size() <= 2
+          && incoming().seenBy.toSet().difference(resource.data.seenBy.toSet()).hasOnly([me()])
+          && resource.data.seenBy.toSet().difference(incoming().seenBy.toSet()).size() == 0
+          && validRx(incoming().get('rx', {}))
+          && incoming().get('rx', {}).diff(resource.data.get('rx', {})).affectedKeys().hasOnly([me()])
+          && (!(me() in incoming().get('rx', {})) || str(incoming().rx[me()], 1, 16));
+        allow delete: if false;
+
+        match /noteReplies/{replyId} {
+          function thread() { return getAfter(/databases/$(database)/documents/rooms/$(roomId)/noteThreads/$(noteId)); }
+          allow read: if isMember(roomId);
+          allow create: if isMember(roomId)
+            && onlyKeys(['uid', 'text', 'at', 'expiresAt'])
+            && incoming().uid == me() && str(incoming().text, 1, 500)
+            && incoming().at == request.time
+            && thread() != null && incoming().expiresAt == thread().data.expiresAt;
+          allow delete: if isMember(roomId) && resource.data.uid == me();
+        }
+      }
+
       match /pins/{pinId} {
         function validScrapExtras() {
           return incoming().get('kind', 'drop') in ['drop', 'message', 'photo', 'note']

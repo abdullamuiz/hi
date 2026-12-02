@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { FlameIcon, listStreak } from './Memories';
 import type { User } from 'firebase/auth';
 import { declineInvite, joinRoom, makeSelfRoom, watchMembers } from '../data/rooms';
-import { sendNoteReply } from '../data/messages';
+import { useNotes, useThread } from '../data/notes';
+import { acceptRequest, cancelRequest, declineRequest, ensureUsername, settleRequestRoom, watchRequests, type ChatRequest } from '../data/people';
+import { leftLabel } from '../lib/notes';
 import { setContact, unblock, type Blocked, type ContactPrefs, type Profile as ProfileT } from '../data/profile';
 import { readUpTo, useMyReads } from '../data/delivery';
 import { isMuted, muteFor, muteLabel } from '../lib/schedule';
 import { MuteSheet } from './Delivery';
-import { GENERAL } from '../data/tabs';
-import { displayName, noteActive, noteLabel, type Note } from '../lib/profile';
-import { Avatar, DeleteAccountSheet, NoteReplySheet, NoteSheet, ProfileForm, useMinute, useProfile } from './Profile';
+import { displayName, noteLabel } from '../lib/profile';
+import { Avatar, DeleteAccountSheet, ProfileForm, useProfile } from './Profile';
 import { enablePush, pushStatus, type PushStatus } from '../data/push';
 import { chooseTheme } from '../data/prefs';
 import { currentPrefs, onThemeChange, type ThemePrefs } from '../lib/themes';
@@ -28,6 +29,7 @@ import { InstallBanner } from './Install';
 import { myMoves, roomThreadsSeen, threadDot } from '../lib/moves';
 import { ensurePlannerSettings, usePlanner, type PlannerSettings } from '../data/planner';
 import { watchProfile } from '../data/profile';
+import { watchRequestRooms } from '../data/people';
 import { addDays, countdown, expand, isForMe, nextOf, nextUp, startOfDay, timeOf, todaySummary, colourOf, type Occ, type Plan, type Task } from '../lib/planner';
 import { PlannerScreen, useNow, type PlanContact } from './Planner';
 import { takeGcalReturn, useGcal, useGoogleEvents } from '../data/gcal';
@@ -53,8 +55,6 @@ type Sheet =
   | { kind: 'invite'; roomId: string }
   | { kind: 'settings' }
   | { kind: 'profile' }
-  | { kind: 'note' }
-  | { kind: 'note-reply'; roomId: string; name: string; note: Note }
   | { kind: 'delete-account' }
   | { kind: 'mute'; uid: string; name: string }
   | { kind: 'search' };
@@ -106,13 +106,32 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
     .map((r) => ({ roomId: r.id, uid: r.members.find((u) => u !== user.uid) || '' }))
     .filter((x) => x.uid), [sorted, user.uid]);
 
-  const replyToNote = async (roomId: string, note: Note, text: string) => {
-    setSheet(null);
-    try {
-      await sendNoteReply(roomId, GENERAL, user.uid, text, note);
-      flash('Reply sent');
-    } catch (e: any) { flash(e?.message || 'Could not send the reply.'); }
-  };
+  // Everyone gets an @username (from their Google e-mail) the first time the app opens.
+  const claimed = useRef(false);
+  useEffect(() => {
+    if (profile === undefined || profile?.username || claimed.current) return;
+    claimed.current = true;
+    ensureUsername(user, profile?.username, profile?.name || null).catch(() => { claimed.current = false; });
+  }, [profile, user]);
+
+  // Chat requests: to me (Accept / Decline) and from me (waiting).
+  const [incoming, setIncoming] = useState<ChatRequest[]>([]);
+  const [outgoing, setOutgoing] = useState<ChatRequest[] | null>(null);
+  useEffect(() => watchRequests(user.uid, 'to', setIncoming), [user.uid]);
+  useEffect(() => watchRequests(user.uid, 'from', setOutgoing), [user.uid]);
+  // A request of mine that's gone: joined → keep the chat; declined → remove the empty room.
+  const requestRooms = profileRequestRooms(rooms, user.uid);
+  useEffect(() => {
+    if (!outgoing) return;
+    for (const r of rooms) {
+      if (r.self || r.owner !== user.uid || !requestRooms.has(r.id) || outgoing.some((o) => o.roomId === r.id)) continue;
+      settleRequestRoom(user.uid, r.id, r.members.length > 1);
+    }
+  }, [outgoing, rooms]);
+  async function acceptReq(r: ChatRequest) {
+    setBusy(r.id);
+    try { await acceptRequest(r, user); onOpen(r.roomId); } catch (e: any) { setErr(e?.message || 'Could not accept.'); } finally { setBusy(''); }
+  }
 
   const reads = useMyReads(user.uid);
 
@@ -170,7 +189,7 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
         <Logo size={40} />
         <div class="hdr-text"><div class="hdr-name">Chats</div></div>
         <div class="hdr-actions">
-          <button type="button" class="icon-btn me-btn" onClick={() => setSheet({ kind: 'profile' })} aria-label="Your profile">
+          <button type="button" class="icon-btn me-btn" onClick={() => { const self = rooms.find((r) => r.self); if (self) onOpen(self.id); else setSheet({ kind: 'profile' }); }} aria-label="Your note and Notes to self">
             <Avatar profile={profile} name={profile?.name || user.displayName || user.email || '?'} size={34} />
           </button>
           <button type="button" class="pl-open-btn" onClick={() => setPlanner('1')} aria-label="Open your planner">📅 <span>Planner</span></button>
@@ -188,16 +207,11 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
           {err && <div class="err" role="alert">{err}</div>}
           <InstallBanner />
 
-          <NotesStrip
-            me={user.uid}
-            myProfile={profile}
-            partners={partners}
-            contacts={contacts}
-            onMine={() => setSheet({ kind: 'note' })}
-            onTheirs={(roomId, name, note) => setSheet({ kind: 'note-reply', roomId, name, note })}
-          />
-
           {plan.ready && <TodayCard plans={todayPlans} tasks={plan.tasks} me={user.uid} now={nowMin} nameOf={(r) => planContacts.find((c) => c.roomId === r)?.name || ''} onOpen={() => setPlanner('1')} />}
+
+          {incoming.map((r) => <RequestCard key={r.id} req={r} busy={busy === r.id} existing={partnerOf.get(r.from)}
+            onAccept={() => acceptReq(r)} onOpen={(id) => { declineRequest(r).catch(() => {}); onOpen(id); }}
+            onDecline={() => declineRequest(r).catch((e) => setErr(e.message))} />)}
 
           {invites.map((r) => {
             const existing = partnerOf.get(r.owner);
@@ -229,6 +243,8 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
             <ul class="chat-list" aria-label="Your chats">
               {sorted.map((r) => (
                 <ChatRow key={r.id} room={r} me={user.uid} contacts={contacts} reads={reads} chips={chips.get(r.id)}
+                  request={outgoing?.find((o) => o.roomId === r.id)}
+                  onCancelRequest={(o) => cancelRequest(user.uid, o).then(() => flash('Request cancelled')).catch((e) => flash(e.message))}
                   onOpen={() => onOpen(r.id)} onInvite={() => setSheet({ kind: 'invite', roomId: r.id })}
                   onMute={(uid, name) => setSheet({ kind: 'mute', uid, name })} />
               ))}
@@ -250,10 +266,6 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
             <ProfileForm user={user} profile={profile} roomIds={rooms.map((r) => r.id)} submitLabel="Save"
               onSaved={() => { setSheet(null); flash('Profile saved'); }} />
           </>)}
-          {sheet.kind === 'note' && <NoteSheet uid={user.uid} current={profile} onDone={(m) => { setSheet(null); flash(m); }} />}
-          {sheet.kind === 'note-reply' && (
-            <NoteReplySheet name={sheet.name} note={sheet.note} onSend={(t) => replyToNote(sheet.roomId, sheet.note, t)} />
-          )}
           {sheet.kind === 'delete-account' && <DeleteAccountSheet user={user} onCancel={() => setSheet(null)} />}
           {sheet.kind === 'search' && (
             <SearchSheet
@@ -275,7 +287,8 @@ export function Chats({ user, profile, rooms, invites, contacts, blocked, onOpen
             }} />
           )}
           {sheet.kind === 'add' && (
-            <AddContactSheet user={user} onToast={flash} onClose={() => setSheet(null)}
+            <AddContactSheet user={user} onToast={flash} onClose={() => setSheet(null)} myName={profile?.name || user.displayName || ''}
+              partnerOf={partnerOf} pending={(outgoing || []).map((o) => o.to)}
               onOpenChat={(id) => { setSheet(null); onOpen(id); }} />
           )}
           {sheet.kind === 'invite' && managed && (
@@ -411,53 +424,9 @@ function timeLabel(ms: number, now = Date.now()) {
 
 const SHEET_LABEL: Record<NonNullable<Sheet>['kind'], string> = {
   add: 'Add contact', invite: 'Invite', settings: 'Settings', profile: 'Your profile',
-  note: 'Your note', 'note-reply': 'Reply to note', 'delete-account': 'Delete account', mute: 'Mute', search: 'Search',
+  'delete-account': 'Delete account', mute: 'Mute', search: 'Search',
 };
 
-// ---------------------------------------------------------------------------- notes strip
-
-interface StripProps {
-  me: string;
-  myProfile: ProfileT | null | undefined;
-  partners: { roomId: string; uid: string }[];
-  contacts: Record<string, ContactPrefs>;
-  onMine(): void;
-  onTheirs(roomId: string, name: string, note: Note): void;
-}
-
-/** 24-hour notes: mine first, then everyone I chat with who has one. */
-function NotesStrip({ me, myProfile, partners, contacts, onMine, onTheirs }: StripProps) {
-  const now = useMinute();
-  const mine = noteActive(myProfile?.note, now) ? myProfile!.note! : null;
-  return (
-    <div class="notes-strip" role="list" aria-label="Notes">
-      <div role="listitem">
-        <button type="button" class="note-person" onClick={onMine} aria-label={mine ? `Your note: ${noteLabel(mine)}. Change it` : 'Add a note'}>
-          <span class={`note-bubble${mine ? '' : ' empty'}`} aria-hidden="true">{mine ? noteLabel(mine) : '+ Note'}</span>
-          <Avatar profile={myProfile} name={myProfile?.name || '?'} size={52} />
-          <span class="note-who" aria-hidden="true">Your note</span>
-        </button>
-      </div>
-      {partners.map((p) => <PartnerNote key={p.uid} me={me} {...p} nickname={contacts[p.uid]?.nickname} now={now} onOpen={onTheirs} />)}
-    </div>
-  );
-}
-
-function PartnerNote({ roomId, uid, nickname, now, onOpen }: { me: string; roomId: string; uid: string; nickname?: string; now: number; onOpen: StripProps['onTheirs'] }) {
-  const profile = useProfile(uid);
-  const note = noteActive(profile?.note, now) ? profile!.note! : null;
-  if (!note) return null;
-  const name = displayName(nickname, profile?.name, '', 'Friend');
-  return (
-    <div role="listitem">
-      <button type="button" class="note-person" onClick={() => onOpen(roomId, name, note)} aria-label={`${name}’s note: ${noteLabel(note)}. Reply`}>
-        <span class="note-bubble" aria-hidden="true">{noteLabel(note)}</span>
-        <Avatar profile={profile} name={name} size={52} />
-        <span class="note-who" aria-hidden="true">{name}</span>
-      </button>
-    </div>
-  );
-}
 
 // ---------------------------------------------------------------------------- one chat row
 
@@ -470,6 +439,9 @@ interface RowProps {
   onInvite(): void;
   onMute(uid: string, name: string): void;
   chips?: RowChips;
+  /** My chat request for this (still empty) room, while they haven't answered. */
+  request?: ChatRequest;
+  onCancelRequest?(r: ChatRequest): void;
 }
 
 function ChatRow(props: RowProps) {
@@ -479,6 +451,7 @@ function ChatRow(props: RowProps) {
 /** My Notes to self: always at the top, never anyone else in it. */
 function SelfRow({ room, me, onOpen }: RowProps) {
   const myProfile = useProfile(me);
+  const myNote = useNotes(me)[0];
   const last = room.lastMessage;
   const sub = last ? last.text : 'Notes, photos and reminders only you see';
   return (
@@ -493,14 +466,27 @@ function SelfRow({ room, me, onOpen }: RowProps) {
             <span class="chat-name">Notes to self</span>
             <span class="chat-time">{timeLabel(ms(last?.at))}</span>
           </span>
-          <span class="chat-sub">{sub}</span>
+          {myNote
+            ? <span class="my-note-tag">{noteLabel({ ...myNote, atMs: myNote.atMs })} · {leftLabel(myNote.expiresMs)}</span>
+            : <span class="chat-sub">{sub}</span>}
         </span>
       </button>
     </li>
   );
 }
 
-function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute, chips }: RowProps) {
+/** Their newest note, as a little bubble on their avatar; a dot until I've opened it. */
+function AvatarNote({ roomId, uid, me }: { roomId: string; uid: string; me: string }) {
+  const note = useNotes(uid)[0];
+  const thread = useThread(roomId, note?.id);
+  if (!note) return null;
+  const unseen = thread !== undefined && !(thread?.seenBy || []).includes(me);
+  return (
+    <span class="row-note" aria-hidden="true">{noteLabel({ ...note, atMs: note.atMs })}{unseen && <i class="row-note-dot" />}</span>
+  );
+}
+
+function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute, chips, request, onCancelRequest }: RowProps) {
   const [members, setMembers] = useState<Record<string, Member>>({});
   useEffect(() => watchMembers(room.id, setMembers, () => {}), [room.id]);
   const partnerUid = room.members.find((u) => u !== me) || (room.left && room.left !== me ? room.left : '');
@@ -508,8 +494,9 @@ function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute, chips
   const profile = useProfile(partnerUid || null);
   const prefs = partnerUid ? contacts[partnerUid] : undefined;
   const alone = !partnerUid;
+  const asked = useProfile(alone && request ? request.to : null);
   const name = alone
-    ? (room.invites[0] ? firstName(room.invites[0]) : 'New invite')
+    ? (request ? displayName(contacts[request.to]?.nickname, asked?.name, '', 'Someone') : room.invites[0] ? firstName(room.invites[0]) : 'New invite')
     : displayName(prefs?.nickname, profile?.name, partner?.name, '…');
   const last = room.lastMessage;
   const lastMs = ms(last?.at);
@@ -521,7 +508,7 @@ function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute, chips
   const sub = room.left
     ? `${name} left this chat`
     : alone
-      ? (room.invites[0] ? `Waiting for ${room.invites[0]} to join` : 'Invite link not used yet')
+      ? (request ? `Asked to chat · waiting for ${name}` : room.invites[0] ? `Waiting for ${room.invites[0]} to join` : 'Invite link not used yet')
       : typing ? 'typing…' : last ? `${last.uid === me ? 'You: ' : ''}${last.text}` : 'Say hi';
   const mood = partner?.mood ? MOODS.find((m) => m.id === partner.mood) : undefined;
   const muted = isMuted(prefs);
@@ -533,7 +520,9 @@ function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute, chips
     <li class="chat-row">
       <button type="button" class="chat-open" onClick={onOpen}
         aria-label={`${name}${mood ? `, mood ${mood.label}` : ''}${fire ? `, ${fire}-day streak` : ''}${unread ? ', unread messages' : ''}${moves ? ', your move' : ''}${thread ? ', new thread reply' : ''}${muted ? ', muted' : ''}. ${sub}`}>
-        {alone ? <span class="avatar" aria-hidden="true">+</span> : <Avatar profile={profile} fallbackPhoto={partner?.photoURL} name={name} />}
+        {alone
+          ? (request ? <Avatar profile={asked} name={name} /> : <span class="avatar" aria-hidden="true">+</span>)
+          : <span class="row-avatar"><Avatar profile={profile} fallbackPhoto={partner?.photoURL} name={name} />{!room.left && <AvatarNote roomId={room.id} uid={partnerUid} me={me} />}</span>}
         <span class="chat-text" aria-hidden="true">
           <span class="chat-top">
             <span class="chat-name">{name}</span>
@@ -557,8 +546,11 @@ function ContactRow({ room, me, contacts, reads, onOpen, onInvite, onMute, chips
           <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
         </button>
       )}
-      {alone && !room.left && room.owner === me && (
+      {alone && !room.left && room.owner === me && !request && (
         <button type="button" class="chip-btn" onClick={onInvite} aria-label={`Share the invite for ${name} again`}>Share</button>
+      )}
+      {alone && request && (
+        <button type="button" class="chip-btn" onClick={() => onCancelRequest?.(request)} aria-label={`Cancel your request to ${name}`}>Cancel</button>
       )}
     </li>
   );
@@ -574,4 +566,34 @@ function useTick(active: boolean) {
     return () => clearInterval(t);
   }, [active]);
   return now;
+}
+
+/** Rooms I made for a chat request (users/{me}.requestRooms), so a declined one can be tidied away. */
+function profileRequestRooms(_rooms: Room[], me: string): Set<string> {
+  const [ids, setIds] = useState<Set<string>>(new Set());
+  useEffect(() => watchRequestRooms(me, setIds), [me]);
+  return ids;
+}
+
+/** "Sara wants to chat · Accept / Decline". */
+function RequestCard({ req, busy, existing, onAccept, onDecline, onOpen }: { req: ChatRequest; busy: boolean; existing?: string; onAccept(): void; onDecline(): void; onOpen(roomId: string): void }) {
+  const p = useProfile(req.from);
+  const name = p?.name || req.fromName || 'Someone';
+  return (
+    <div class="card invite-card request-card">
+      <div class="request-top">
+        <Avatar profile={p} name={name} size={44} />
+        <div>
+          <h2>{name} wants to chat</h2>
+          <p class="lede">{p?.username ? `@${p.username}` : 'Found you on Hi'}{existing ? ' · you already have a chat' : ''}</p>
+        </div>
+      </div>
+      <div class="btn-row">
+        {existing
+          ? <button type="button" class="btn-primary" onClick={() => onOpen(existing)}>Open chat</button>
+          : <button type="button" class="btn-primary" disabled={busy} onClick={onAccept}>Accept</button>}
+        <button type="button" class="btn-ghost" disabled={busy} onClick={onDecline}>Decline</button>
+      </div>
+    </div>
+  );
 }
